@@ -1,0 +1,14 @@
+
+        [server]
+        host = "127.0.0.1"
+        port = 8080
+
+        [[routes]]
+        name = "route1"
+        [routes.filter]
+        type = "field_equals"
+        field = "app"
+        value = "app2"
+        [routes.sink]
+        type = "stdout"
+    

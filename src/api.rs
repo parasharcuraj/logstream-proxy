@@ -32,16 +32,16 @@ pub type WebhookChannels = HashMap<String, mpsc::Sender<LogPayload>>;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub config: Arc<AppConfig>,
+    pub config: Arc<std::sync::RwLock<Arc<AppConfig>>>,
     pub metrics: Arc<AppMetrics>,
-    pub webhook_channels: Arc<WebhookChannels>,
+    pub webhook_channels: Arc<std::sync::RwLock<WebhookChannels>>,
     pub rate_limiter: Arc<RateLimiter>,
 }
 
 pub fn app_router(
-    config: Arc<AppConfig>,
+    config: Arc<std::sync::RwLock<Arc<AppConfig>>>,
     metrics: Arc<AppMetrics>,
-    webhook_channels: Arc<WebhookChannels>,
+    webhook_channels: Arc<std::sync::RwLock<WebhookChannels>>,
     rate_limiter: Arc<RateLimiter>,
 ) -> Router {
     Router::new()
@@ -108,10 +108,15 @@ async fn ingest_handler(
         return (StatusCode::TOO_MANY_REQUESTS, "Too Many Requests").into_response();
     }
 
+    let current_config = {
+        let lock = state.config.read().unwrap();
+        Arc::clone(&*lock)
+    };
+
     state.metrics.logs_ingested_total.fetch_add(1, Ordering::Relaxed);
 
     // Auth check
-    if let Some(token) = &state.config.server.auth_token {
+    if let Some(token) = &current_config.server.auth_token {
         let auth_header = headers.get("authorization").and_then(|h| h.to_str().ok());
         let expected = format!("Bearer {}", token);
         if auth_header != Some(&expected) {
@@ -124,10 +129,10 @@ async fn ingest_handler(
     }
 
     // Apply PII masking rules before routing to any sink.
-    let payload = apply_masks(&payload, &state.config.mask_rules);
+    let payload = apply_masks(&payload, &current_config.mask_rules);
 
     let mut routed = false;
-    for route in &state.config.routes {
+    for route in &current_config.routes {
         if route.filter.matches(&payload) {
             routed = true;
             for sink in &route.sinks {
@@ -140,8 +145,12 @@ async fn ingest_handler(
                         info!("Routing to file ({}): {:?}", path, payload);
                     }
                     Sink::HttpWebhook { url, .. } => {
+                        let tx_opt = {
+                            let channels = state.webhook_channels.read().unwrap();
+                            channels.get(url).cloned()
+                        };
                         // Send into the bounded channel for this URL's background worker.
-                        if let Some(tx) = state.webhook_channels.get(url) {
+                        if let Some(tx) = tx_opt {
                             if let Err(e) = tx.try_send(payload.clone()) {
                                 error!("Webhook queue full for {}, dropping log: {}", url, e);
                                 state.metrics.logs_dropped_total.fetch_add(1, Ordering::Relaxed);
@@ -191,9 +200,9 @@ mod tests {
 
     fn test_app() -> Router {
         app_router(
-            test_config(),
+            Arc::new(std::sync::RwLock::new(test_config())),
             Arc::new(AppMetrics::new()),
-            Arc::new(HashMap::new()),
+            Arc::new(std::sync::RwLock::new(HashMap::new())),
             Arc::new(RateLimiter::new(100.0, 10.0)),
         )
     }
@@ -289,9 +298,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_rate_limiting_enforced() {
-        let config = test_config();
+        let config = Arc::new(std::sync::RwLock::new(test_config()));
         let limiter = Arc::new(RateLimiter::new(1.0, 0.0));
-        let app = app_router(config, Arc::new(AppMetrics::new()), Arc::new(HashMap::new()), limiter);
+        let app = app_router(config, Arc::new(AppMetrics::new()), Arc::new(std::sync::RwLock::new(HashMap::new())), limiter);
 
         let req_body = serde_json::json!({
             "app": "auth-service",

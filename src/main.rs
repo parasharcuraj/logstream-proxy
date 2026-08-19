@@ -71,6 +71,64 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    let shared_config = Arc::new(std::sync::RwLock::new(config.clone()));
+    let shared_channels = Arc::new(std::sync::RwLock::new(webhook_channels));
+
+    let watcher_config_path = cli.config.clone();
+    let watcher_config = shared_config.clone();
+    let watcher_channels = shared_channels.clone();
+    let cli_batch_size = cli.batch_size;
+    let cli_flush_secs = cli.flush_secs;
+    let cli_queue_capacity = cli.queue_capacity;
+
+    let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
+        if let Ok(event) = res {
+            if event.kind.is_modify() {
+                info!("Configuration file changed, reloading...");
+                match AppConfig::load(&watcher_config_path) {
+                    Ok(new_config) => {
+                        let new_config = Arc::new(new_config);
+                        {
+                            let mut lock = watcher_config.write().unwrap();
+                            *lock = new_config.clone();
+                        }
+                        info!("Configuration reloaded successfully!");
+
+                        let mut channels = watcher_channels.write().unwrap();
+                        for route in &new_config.routes {
+                            for sink in &route.sinks {
+                                if let Sink::HttpWebhook { url, bearer_token } = sink {
+                                    if !channels.contains_key(url) {
+                                        let (worker_tx, worker_rx) = mpsc::channel(cli_queue_capacity);
+                                        let worker = WebhookWorker {
+                                            url: url.clone(),
+                                            token: bearer_token.clone(),
+                                            receiver: worker_rx,
+                                            batch_size: cli_batch_size,
+                                            flush_interval: Duration::from_secs(cli_flush_secs),
+                                            dlq_path: new_config.server.dlq_path.clone(),
+                                            retry_delay: Duration::from_millis(500),
+                                        };
+                                        info!("Spawning batch worker for new webhook: {}", url);
+                                        tokio::spawn(worker.run());
+                                        channels.insert(url.clone(), worker_tx);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        error!("Failed to reload configuration: {}", e);
+                    }
+                }
+            }
+        }
+    })?;
+
+    use notify::Watcher;
+    watcher.watch(std::path::Path::new(&cli.config), notify::RecursiveMode::NonRecursive)?;
+    let _watcher = watcher;
+
     let rate_limiter = Arc::new(logstream_proxy::rate_limiter::RateLimiter::new(
         config.server.rate_limit_capacity,
         config.server.rate_limit_rate,
@@ -78,7 +136,7 @@ async fn main() -> anyhow::Result<()> {
 
     info!("Starting LogStream Proxy on {}:{}", config.server.host, config.server.port);
 
-    let app = app_router(config.clone(), metrics, Arc::new(webhook_channels), rate_limiter);
+    let app = app_router(shared_config.clone(), metrics, shared_channels.clone(), rate_limiter);
     let host: std::net::IpAddr = config.server.host.parse().unwrap_or_else(|_| {
         error!("Invalid host IP: {}", config.server.host);
         std::process::exit(1);
