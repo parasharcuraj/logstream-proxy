@@ -1,0 +1,15 @@
+version: '3.8'
+
+services:
+  proxy:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      # Mount a local configuration file if you want to override the default
+      # - ./config.toml:/app/config.toml
+      # Mount a local directory for logs if using the local_file sink
+      - ./logs:/var/log/logstream
+    restart: unless-stopped
+    environment:
+      - RUST_LOG=info
