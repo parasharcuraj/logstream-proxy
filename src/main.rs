@@ -81,6 +81,8 @@ async fn main() -> anyhow::Result<()> {
                     dlq_path: config.server.dlq_path.clone(),
                     retry_delay: tokio::time::Duration::from_millis(500),
                     sender: std::sync::Arc::new(logstream_proxy::batch::ReqwestSender::new()),
+                    consecutive_failures: 0,
+                    circuit_open_until: None,
                 };
                 info!("Spawning batch worker for webhook: {}", url);
                 worker_handles.lock().unwrap().push(tokio::spawn(worker.run()));
@@ -130,6 +132,8 @@ async fn main() -> anyhow::Result<()> {
                                             dlq_path: new_config.server.dlq_path.clone(),
                                             retry_delay: tokio::time::Duration::from_millis(500),
                                             sender: std::sync::Arc::new(logstream_proxy::batch::ReqwestSender::new()),
+                    consecutive_failures: 0,
+                    circuit_open_until: None,
                                         };
                                         info!("Spawning batch worker for new webhook: {}", url);
                                         handles.push(tokio::spawn(worker.run()));

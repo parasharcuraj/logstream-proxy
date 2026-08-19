@@ -1,8 +1,8 @@
 use crate::api::LogPayload;
 use crate::config::Compression;
 use tokio::sync::mpsc;
-use tokio::time::{interval, Duration};
-use tracing::{error, info};
+use tokio::time::{interval, Duration, Instant};
+use tracing::{error, info, warn};
 use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
 use std::sync::Arc;
@@ -66,6 +66,8 @@ pub struct WebhookWorker {
     pub dlq_path: String,
     pub retry_delay: Duration,
     pub sender: Arc<dyn WebhookSender>,
+    pub consecutive_failures: u32,
+    pub circuit_open_until: Option<Instant>,
 }
 
 impl WebhookWorker {
@@ -104,13 +106,27 @@ impl WebhookWorker {
         }
     }
 
-    async fn send_batch(&self, batch: &[LogPayload]) {
+    async fn send_batch(&mut self, batch: &[LogPayload]) {
+        if let Some(until) = self.circuit_open_until {
+            if Instant::now() < until {
+                warn!("Circuit breaker open for {}, short-circuiting to DLQ", self.url);
+                if let Err(e) = self.write_to_dlq(batch).await {
+                    error!("Failed to write to DLQ: {}", e);
+                }
+                return;
+            } else {
+                info!("Circuit breaker half-open for {}, attempting network request", self.url);
+                self.circuit_open_until = None;
+            }
+        }
+
         let mut attempt = 0;
         
         loop {
             match self.sender.send(&self.url, self.token.as_deref(), self.compression, batch).await {
                 Ok(_) => {
                     info!("Successfully sent batch of {} logs to {}", batch.len(), self.url);
+                    self.consecutive_failures = 0;
                     break;
                 }
                 Err(e) => {
@@ -123,6 +139,12 @@ impl WebhookWorker {
                 error!("Webhook {} failed after 5 attempts, writing batch of {} to DLQ ({})", self.url, batch.len(), self.dlq_path);
                 if let Err(e) = self.write_to_dlq(batch).await {
                     error!("Failed to write to DLQ: {}", e);
+                }
+                
+                self.consecutive_failures += 1;
+                if self.consecutive_failures >= 3 { // Trip circuit breaker after 3 failed batches
+                    warn!("Tripping circuit breaker for {}, open for 30s", self.url);
+                    self.circuit_open_until = Some(Instant::now() + Duration::from_secs(30));
                 }
                 break;
             }
@@ -189,7 +211,7 @@ mod tests {
         let (_tx, rx) = mpsc::channel(10);
         let dlq_file = NamedTempFile::new().unwrap();
         
-        let worker = WebhookWorker {
+        let mut worker = WebhookWorker {
             url: "http://dummy".to_string(),
             token: None,
             compression: None,
@@ -199,6 +221,8 @@ mod tests {
             dlq_path: dlq_file.path().to_str().unwrap().to_string(),
             retry_delay: Duration::from_millis(10), // Short delay for test
             sender: Arc::new(MockFailingSender { attempts: attempts.clone() }),
+            consecutive_failures: 0,
+            circuit_open_until: None,
         };
 
         let batch = vec![LogPayload {
