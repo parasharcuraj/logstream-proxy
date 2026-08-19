@@ -29,7 +29,8 @@ async fn main() -> anyhow::Result<()> {
 
     info!("Starting LogStream Proxy on {}:{}", config.server.host, config.server.port);
 
-    let app = app_router(config.clone());
+    let metrics = Arc::new(logstream_proxy::metrics::AppMetrics::new());
+    let app = app_router(config.clone(), metrics);
     let host: std::net::IpAddr = config.server.host.parse().unwrap_or_else(|_| {
         error!("Invalid host IP: {}", config.server.host);
         std::process::exit(1);

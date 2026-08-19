@@ -44,6 +44,11 @@ curl -X POST http://localhost:8080/ingest \
   -d '{"app": "frontend", "level": "error", "message": "Failed to load chunk"}'
 ```
 
+View Prometheus metrics:
+```bash
+curl http://localhost:8080/metrics
+```
+
 ## Configuration
 
 LogStream Proxy uses a TOML configuration file to define its routing rules. See [`config.example.toml`](./config.example.toml) for a complete example.

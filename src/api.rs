@@ -20,11 +20,25 @@ pub struct LogPayload {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
-pub fn app_router(config: Arc<AppConfig>) -> Router {
+use crate::metrics::AppMetrics;
+use std::sync::atomic::Ordering;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<AppConfig>,
+    pub metrics: Arc<AppMetrics>,
+}
+
+pub fn app_router(config: Arc<AppConfig>, metrics: Arc<AppMetrics>) -> Router {
     Router::new()
         .route("/ingest", post(ingest_handler))
         .route("/health", get(health_handler))
-        .with_state(config)
+        .route("/metrics", get(metrics_handler))
+        .with_state(AppState { config, metrics })
+}
+
+async fn metrics_handler(State(state): State<AppState>) -> String {
+    state.metrics.render_prometheus()
 }
 
 async fn health_handler() -> impl IntoResponse {
@@ -67,17 +81,29 @@ impl Filter {
 }
 
 async fn ingest_handler(
-    State(config): State<Arc<AppConfig>>,
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(payload): Json<LogPayload>,
 ) -> impl IntoResponse {
+    state.metrics.logs_ingested_total.fetch_add(1, Ordering::Relaxed);
+
+    if let Some(token) = &state.config.server.auth_token {
+        let auth_header = headers.get("authorization").and_then(|h| h.to_str().ok());
+        let expected = format!("Bearer {}", token);
+        if auth_header != Some(&expected) {
+            return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+        }
+    }
+
     if payload.app.is_empty() || payload.level.is_empty() {
         return (StatusCode::BAD_REQUEST, "Missing required fields (app, level)").into_response();
     }
 
     let mut routed = false;
-    for route in &config.routes {
+    for route in &state.config.routes {
         if route.filter.matches(&payload) {
             routed = true;
+            state.metrics.logs_routed_total.fetch_add(1, Ordering::Relaxed);
             match &route.sink {
                 Sink::Stdout => {
                     info!("Routing to stdout: {:?}", payload);
@@ -106,6 +132,7 @@ async fn ingest_handler(
     }
 
     if !routed {
+        state.metrics.logs_dropped_total.fetch_add(1, Ordering::Relaxed);
         warn!("Log dropped (no matching route): {:?}", payload);
     }
 
@@ -125,7 +152,7 @@ mod tests {
 
     fn test_config() -> Arc<AppConfig> {
         Arc::new(AppConfig {
-            server: ServerConfig { host: "127.0.0.1".into(), port: 8080 },
+            server: ServerConfig { host: "127.0.0.1".into(), port: 8080, auth_token: None },
             routes: vec![
                 Route {
                     name: "test".into(),
@@ -138,7 +165,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ingest_valid_payload() {
-        let app = app_router(test_config());
+        let app = app_router(test_config(), Arc::new(AppMetrics::new()));
 
         let payload = serde_json::json!({
             "app": "auth-service",
@@ -163,7 +190,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ingest_missing_fields() {
-        let app = app_router(test_config());
+        let app = app_router(test_config(), Arc::new(AppMetrics::new()));
 
         let payload = serde_json::json!({
             "app": "",
@@ -207,7 +234,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_health_endpoint_returns_ok() {
-        let app = app_router(test_config());
+        let app = app_router(test_config(), Arc::new(AppMetrics::new()));
 
         let response = app
             .oneshot(

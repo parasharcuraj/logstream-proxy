@@ -12,6 +12,7 @@ pub struct AppConfig {
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
+    pub auth_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]

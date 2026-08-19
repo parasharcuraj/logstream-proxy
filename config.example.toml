@@ -1,6 +1,7 @@
 [server]
 host = "127.0.0.1"
 port = 8080
+auth_token = "my-super-secret-key"  # optional: requires Bearer token to submit logs
 
 # Route 1: send all error-level logs to a local file
 [[routes]]
