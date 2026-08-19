@@ -1,0 +1,34 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+
+# Route 1: send all error-level logs to a local file
+[[routes]]
+name = "error_to_file"
+[routes.filter]
+type = "field_equals"
+field = "level"
+value = "error"
+[routes.sink]
+type = "local_file"
+path = "/var/log/logstream/errors.log"
+
+# Route 2: send logs from the auth service to a webhook
+[[routes]]
+name = "auth_to_webhook"
+[routes.filter]
+type = "regex_match"
+field = "app"
+pattern = "^auth.*"
+[routes.sink]
+type = "http_webhook"
+url = "https://hooks.example.com/logstream"
+bearer_token = "your-secret-token-here"   # optional
+
+# Route 3: catch all remaining logs to stdout
+[[routes]]
+name = "catch_all"
+[routes.filter]
+type = "match_all"
+[routes.sink]
+type = "stdout"

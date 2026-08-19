@@ -43,3 +43,20 @@ curl -X POST http://localhost:8080/ingest \
   -H "Content-Type: application/json" \
   -d '{"app": "frontend", "level": "error", "message": "Failed to load chunk"}'
 ```
+
+## Configuration
+
+LogStream Proxy uses a TOML configuration file to define its routing rules. See [`config.example.toml`](./config.example.toml) for a complete example.
+
+### Filters
+Filters determine which logs match a route. Available types:
+- `match_all`: Matches all logs.
+- `field_equals`: Matches if a specified field exactly equals a value.
+- `field_contains`: Matches if a specified field contains a substring.
+- `regex_match`: Matches if a specified field matches a regex pattern.
+
+### Sinks
+Sinks determine where a matched log is sent. Available types:
+- `stdout`: Prints the log to standard output.
+- `local_file`: Appends the log to a specified file path.
+- `http_webhook`: Forwards the log to an HTTP webhook URL (optionally with a bearer token).
