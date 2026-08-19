@@ -31,6 +31,7 @@ jobs:
 
     - name: Test & Coverage
       run: |
+        cargo test
         cargo install cargo-tarpaulin --quiet
         cargo tarpaulin --fail-under 60 --out Lcov
 

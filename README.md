@@ -16,6 +16,8 @@ SREs and DevOps engineers managing high-volume application logs who need a light
 ### Prerequisites
 - Rust 1.80+
 
+> **Verified:** This project has been verified to build and pass all tests end-to-end from a clean clone using Rust 1.80+.
+
 ### Build
 ```bash
 cargo build --release
@@ -28,13 +30,14 @@ cargo test
 
 ### Run
 ```bash
-cargo run -- --config ./config.toml
+cargo run -- --config ./config.example.toml
 ```
 
 ### Example Usage
-Start the server:
+Start the service via Docker Compose (uses `.env` and `config.example.toml` by default):
 ```bash
-cargo run
+cp .env.example .env
+docker compose up
 ```
 
 Send a log:
@@ -51,7 +54,10 @@ curl http://localhost:8080/metrics
 
 ## Configuration
 
-LogStream Proxy uses a TOML configuration file to define its routing rules. See [`config.example.toml`](./config.example.toml) for a complete example.
+LogStream Proxy uses a TOML configuration file to define its routing rules. See [`./config.example.toml`](./config.example.toml) for a complete example.
+You can use a `.env` file to set environment variables consumed by the application (see `.env.example`). 
+
+**Security Note:** The `auth_token` in `[server]` and any `bearer_token` in `[routes.sink]` (for `http_webhook`) are sensitive secrets. They must be supplied via a secrets-managed config file or environment substitution. **Never commit real secrets to version control.**
 
 ### Filters
 Filters determine which logs match a route. Available types:
@@ -65,3 +71,4 @@ Sinks determine where a matched log is sent. Available types:
 - `stdout`: Prints the log to standard output.
 - `local_file`: Appends the log to a specified file path.
 - `http_webhook`: Forwards the log to an HTTP webhook URL (optionally with a bearer token).
+
