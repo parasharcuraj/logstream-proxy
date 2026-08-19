@@ -2,7 +2,7 @@ use axum::{
     extract::{Json, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::post,
+    routing::{get, post},
     Router,
 };
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,12 @@ pub struct LogPayload {
 pub fn app_router(config: Arc<AppConfig>) -> Router {
     Router::new()
         .route("/ingest", post(ingest_handler))
+        .route("/health", get(health_handler))
         .with_state(config)
+}
+
+async fn health_handler() -> impl IntoResponse {
+    (StatusCode::OK, "OK")
 }
 
 impl Filter {
@@ -198,5 +203,23 @@ mod tests {
 
         let filter_level = Filter::FieldEquals { field: "level".into(), value: "error".into() };
         assert!(!filter_level.matches(&payload));
+    }
+
+    #[tokio::test]
+    async fn test_health_endpoint_returns_ok() {
+        let app = app_router(test_config());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }
