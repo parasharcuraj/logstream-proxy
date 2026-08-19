@@ -4,6 +4,36 @@ use tokio::time::{interval, Duration};
 use tracing::{error, info};
 use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
+use std::sync::Arc;
+
+
+#[async_trait::async_trait]
+pub trait WebhookSender: Send + Sync {
+    async fn send(&self, url: &str, token: Option<&str>, batch: &[LogPayload]) -> Result<(), reqwest::Error>;
+}
+
+pub struct ReqwestSender {
+    client: reqwest::Client,
+}
+
+impl ReqwestSender {
+    pub fn new() -> Self {
+        Self { client: reqwest::Client::new() }
+    }
+}
+
+
+#[async_trait::async_trait]
+impl WebhookSender for ReqwestSender {
+    async fn send(&self, url: &str, token: Option<&str>, batch: &[LogPayload]) -> Result<(), reqwest::Error> {
+        let mut req = self.client.post(url).json(batch);
+        if let Some(t) = token {
+            req = req.bearer_auth(t);
+        }
+        let resp = req.send().await?;
+        resp.error_for_status().map(|_| ())
+    }
+}
 
 pub struct WebhookWorker {
     pub url: String,
@@ -13,11 +43,11 @@ pub struct WebhookWorker {
     pub flush_interval: Duration,
     pub dlq_path: String,
     pub retry_delay: Duration,
+    pub sender: Arc<dyn WebhookSender>,
 }
 
 impl WebhookWorker {
     pub async fn run(mut self) {
-        let client = reqwest::Client::new();
         let mut batch = Vec::with_capacity(self.batch_size);
         let mut flush_timer = interval(self.flush_interval);
 
@@ -25,7 +55,7 @@ impl WebhookWorker {
             tokio::select! {
                 _ = flush_timer.tick() => {
                     if !batch.is_empty() {
-                        self.send_batch(&client, &batch).await;
+                        self.send_batch(&batch).await;
                         batch.clear();
                     }
                 }
@@ -34,7 +64,7 @@ impl WebhookWorker {
                         Some(payload) => {
                             batch.push(payload);
                             if batch.len() >= self.batch_size {
-                                self.send_batch(&client, &batch).await;
+                                self.send_batch(&batch).await;
                                 batch.clear();
                                 flush_timer.reset(); // Don't tick immediately after a full batch flush
                             }
@@ -42,7 +72,7 @@ impl WebhookWorker {
                         None => {
                             // Channel closed, drain remaining
                             if !batch.is_empty() {
-                                self.send_batch(&client, &batch).await;
+                                self.send_batch(&batch).await;
                             }
                             break;
                         }
@@ -52,22 +82,14 @@ impl WebhookWorker {
         }
     }
 
-    async fn send_batch(&self, client: &reqwest::Client, batch: &[LogPayload]) {
+    async fn send_batch(&self, batch: &[LogPayload]) {
         let mut attempt = 0;
         
         loop {
-            let mut req = client.post(&self.url).json(batch);
-            if let Some(token) = &self.token {
-                req = req.bearer_auth(token);
-            }
-
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {
+            match self.sender.send(&self.url, self.token.as_deref(), batch).await {
+                Ok(_) => {
                     info!("Successfully sent batch of {} logs to {}", batch.len(), self.url);
                     break;
-                }
-                Ok(resp) => {
-                    error!("Webhook {} returned error status: {}", self.url, resp.status());
                 }
                 Err(e) => {
                     error!("Webhook {} request failed: {}", self.url, e);
@@ -115,9 +137,6 @@ impl WebhookWorker {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    use tokio::net::TcpListener;
-    use axum::{routing::post, Router};
     use tempfile::NamedTempFile;
 
     #[test]
@@ -129,41 +148,38 @@ mod tests {
         assert_eq!(WebhookWorker::calculate_backoff(base, 3), Duration::from_millis(800));
     }
 
+    struct MockFailingSender {
+        attempts: Arc<AtomicUsize>,
+    }
+
+    
+    #[async_trait::async_trait]
+impl WebhookSender for MockFailingSender {
+        async fn send(&self, _url: &str, _token: Option<&str>, _batch: &[LogPayload]) -> Result<(), reqwest::Error> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            // We simulate a reqwest error. It's tricky to instantiate a real reqwest::Error but we can mock an Err with some dummy URL parsing error or similar.
+            Err(reqwest::Client::new().get("http://[:::1]").build().unwrap_err())
+        }
+    }
+
     #[tokio::test]
     async fn test_send_batch_retry_and_dlq() {
         let attempts = Arc::new(AtomicUsize::new(0));
-        let attempts_clone = attempts.clone();
-
-        let app = Router::new().route(
-            "/",
-            post(move || {
-                attempts_clone.fetch_add(1, Ordering::SeqCst);
-                async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }
-            }),
-        );
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let url = format!("http://127.0.0.1:{}", port);
         
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-
         let (_tx, rx) = mpsc::channel(10);
         let dlq_file = NamedTempFile::new().unwrap();
         
         let worker = WebhookWorker {
-            url,
+            url: "http://dummy".to_string(),
             token: None,
             receiver: rx,
             batch_size: 1,
             flush_interval: Duration::from_millis(100),
             dlq_path: dlq_file.path().to_str().unwrap().to_string(),
             retry_delay: Duration::from_millis(10), // Short delay for test
+            sender: Arc::new(MockFailingSender { attempts: attempts.clone() }),
         };
 
-        let client = reqwest::Client::new();
         let batch = vec![LogPayload {
             app: "test_app".to_string(),
             level: "error".to_string(),
@@ -171,7 +187,7 @@ mod tests {
             extra: std::collections::HashMap::new(),
         }];
 
-        worker.send_batch(&client, &batch).await;
+        worker.send_batch(&batch).await;
 
         // It should attempt 5 times
         assert_eq!(attempts.load(Ordering::SeqCst), 5);

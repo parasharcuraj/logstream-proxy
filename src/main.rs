@@ -60,9 +60,10 @@ async fn main() -> anyhow::Result<()> {
                     token: bearer_token.clone(),
                     receiver: rx,
                     batch_size: cli.batch_size,
-                    flush_interval: Duration::from_secs(cli.flush_secs),
+                    flush_interval: tokio::time::Duration::from_secs(cli.flush_secs),
                     dlq_path: config.server.dlq_path.clone(),
-                    retry_delay: Duration::from_millis(500),
+                    retry_delay: tokio::time::Duration::from_millis(500),
+                    sender: std::sync::Arc::new(logstream_proxy::batch::ReqwestSender::new()),
                 };
                 info!("Spawning batch worker for webhook: {}", url);
                 tokio::spawn(worker.run());
@@ -105,9 +106,10 @@ async fn main() -> anyhow::Result<()> {
                                             token: bearer_token.clone(),
                                             receiver: worker_rx,
                                             batch_size: cli_batch_size,
-                                            flush_interval: Duration::from_secs(cli_flush_secs),
+                                            flush_interval: tokio::time::Duration::from_secs(cli_flush_secs),
                                             dlq_path: new_config.server.dlq_path.clone(),
-                                            retry_delay: Duration::from_millis(500),
+                                            retry_delay: tokio::time::Duration::from_millis(500),
+                                            sender: std::sync::Arc::new(logstream_proxy::batch::ReqwestSender::new()),
                                         };
                                         info!("Spawning batch worker for new webhook: {}", url);
                                         tokio::spawn(worker.run());

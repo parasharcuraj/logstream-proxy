@@ -18,6 +18,7 @@ reqwest = { version = "0.13.4", default-features = false, features = ["rustls", 
 clap = { version = "4.6.6", features = ["derive"] }
 notify = "6.1.1"
 validator = { version = "0.21.0", features = ["derive"] }
+async-trait = "0.1.92"
 
 [dev-dependencies]
 http-body-util = "0.1.5"
