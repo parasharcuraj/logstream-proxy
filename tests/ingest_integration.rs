@@ -29,6 +29,7 @@ fn make_config(filter: Filter, sink: Sink) -> Arc<AppConfig> {
             filter,
             sink,
         }],
+        mask_rules: vec![],
     })
 }
 
@@ -338,6 +339,7 @@ async fn no_routes_still_returns_accepted() {
             auth_token: None,
         },
         routes: vec![],
+        mask_rules: vec![],
     });
     let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
 

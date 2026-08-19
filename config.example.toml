@@ -3,6 +3,23 @@ host = "127.0.0.1"
 port = 8080
 auth_token = "my-super-secret-key"  # optional: requires Bearer token to submit logs
 
+# PII masking rules — applied to every log before it reaches any sink
+[[mask_rules]]
+field = "message"
+pattern = '[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}'
+replacement = "[REDACTED_EMAIL]"
+
+[[mask_rules]]
+field = "message"
+pattern = '\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b'
+replacement = "[REDACTED_CC]"
+
+[[mask_rules]]
+field = "message"
+pattern = '(?i)(password|passwd|secret)=\S+'
+replacement = "[REDACTED]"
+
+
 # Route 1: send all error-level logs to a local file
 [[routes]]
 name = "error_to_file"

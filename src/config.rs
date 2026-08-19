@@ -6,6 +6,16 @@ use std::path::Path;
 pub struct AppConfig {
     pub server: ServerConfig,
     pub routes: Vec<Route>,
+    #[serde(default)]
+    pub mask_rules: Vec<MaskRule>,
+}
+
+/// A single PII masking rule: regex `pattern` in `field` is replaced with `replacement`.
+#[derive(Debug, Deserialize, Clone)]
+pub struct MaskRule {
+    pub field: String,
+    pub pattern: String,
+    pub replacement: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use crate::config::{AppConfig, Filter, Sink};
+use crate::masking::apply_masks;
 use crate::metrics::AppMetrics;
 use tracing::{info, warn, error};
 use regex::Regex;
@@ -109,6 +110,9 @@ async fn ingest_handler(
         return (StatusCode::BAD_REQUEST, "Missing required fields (app, level)").into_response();
     }
 
+    // Apply PII masking rules before routing to any sink.
+    let payload = apply_masks(&payload, &state.config.mask_rules);
+
     let mut routed = false;
     for route in &state.config.routes {
         if route.filter.matches(&payload) {
@@ -165,7 +169,8 @@ mod tests {
                     filter: Filter::FieldEquals { field: "level".into(), value: "error".into() },
                     sink: Sink::Stdout,
                 }
-            ]
+            ],
+            mask_rules: vec![],
         })
     }
 
