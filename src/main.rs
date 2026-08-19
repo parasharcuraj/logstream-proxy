@@ -13,29 +13,45 @@ use tokio::time::Duration;
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Cli {
-    /// Path to the configuration file
     #[arg(short, long, default_value = "config.toml")]
     config: String,
-
-    /// Max logs per webhook batch before flushing
     #[arg(long, default_value_t = 50)]
     batch_size: usize,
-
-    /// Max seconds to hold a batch before flushing (even if not full)
     #[arg(long, default_value_t = 2)]
     flush_secs: u64,
-
-    /// Bounded channel capacity per webhook worker
     #[arg(long, default_value_t = 1000)]
     queue_capacity: usize,
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install signal handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("Shutdown signal received, starting graceful shutdown");
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().json().init();
-
     let cli = Cli::parse();
-
     let config = match AppConfig::load(&cli.config) {
         Ok(c) => Arc::new(c),
         Err(e) => {
@@ -43,16 +59,16 @@ async fn main() -> anyhow::Result<()> {
             std::process::exit(1);
         }
     };
-
     let metrics = Arc::new(AppMetrics::new());
 
-    // Spin up one background WebhookWorker per unique webhook URL found in routes.
     let mut webhook_channels = HashMap::new();
+    let worker_handles = Arc::new(std::sync::Mutex::new(Vec::new()));
+
     for route in &config.routes {
         for sink in &route.sinks {
             if let Sink::HttpWebhook { url, bearer_token } = sink {
                 if webhook_channels.contains_key(url) {
-                    continue; // Already spawned a worker for this URL
+                    continue;
                 }
                 let (tx, rx) = mpsc::channel(cli.queue_capacity);
                 let worker = WebhookWorker {
@@ -66,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
                     sender: std::sync::Arc::new(logstream_proxy::batch::ReqwestSender::new()),
                 };
                 info!("Spawning batch worker for webhook: {}", url);
-                tokio::spawn(worker.run());
+                worker_handles.lock().unwrap().push(tokio::spawn(worker.run()));
                 webhook_channels.insert(url.clone(), tx);
             }
         }
@@ -78,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
     let watcher_config_path = cli.config.clone();
     let watcher_config = shared_config.clone();
     let watcher_channels = shared_channels.clone();
+    let watcher_handles = worker_handles.clone();
     let cli_batch_size = cli.batch_size;
     let cli_flush_secs = cli.flush_secs;
     let cli_queue_capacity = cli.queue_capacity;
@@ -96,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
                         info!("Configuration reloaded successfully!");
 
                         let mut channels = watcher_channels.write().unwrap();
+                        let mut handles = watcher_handles.lock().unwrap();
                         for route in &new_config.routes {
                             for sink in &route.sinks {
                                 if let Sink::HttpWebhook { url, bearer_token } = sink {
@@ -112,7 +130,7 @@ async fn main() -> anyhow::Result<()> {
                                             sender: std::sync::Arc::new(logstream_proxy::batch::ReqwestSender::new()),
                                         };
                                         info!("Spawning batch worker for new webhook: {}", url);
-                                        tokio::spawn(worker.run());
+                                        handles.push(tokio::spawn(worker.run()));
                                         channels.insert(url.clone(), worker_tx);
                                     }
                                 }
@@ -148,8 +166,21 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
 
     info!("Listening on {}", addr);
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
 
+    info!("HTTP server shut down. Draining webhook queues...");
+    shared_channels.write().unwrap().clear();
+
+    let handles = {
+        let mut guard = worker_handles.lock().unwrap();
+        std::mem::take(&mut *guard)
+    };
+
+    for handle in handles {
+        let _ = handle.await;
+    }
+
+    info!("All queues drained. Exiting.");
     Ok(())
 }
 
