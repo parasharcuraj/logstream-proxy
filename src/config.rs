@@ -79,6 +79,12 @@ pub enum Filter {
     FieldContains { field: String, substring: String },
     #[serde(rename = "regex_match")]
     RegexMatch { field: String, pattern: String },
+    #[serde(rename = "and")]
+    And { filters: Vec<Filter> },
+    #[serde(rename = "or")]
+    Or { filters: Vec<Filter> },
+    #[serde(rename = "not")]
+    Not { filter: Box<Filter> },
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]

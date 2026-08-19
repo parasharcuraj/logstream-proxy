@@ -94,6 +94,15 @@ impl Filter {
                 };
                 actual.and_then(|v| Regex::new(pattern).ok().map(|re| re.is_match(&v))).unwrap_or(false)
             }
+            Filter::And { filters } => {
+                filters.iter().all(|f| f.matches(payload))
+            }
+            Filter::Or { filters } => {
+                filters.iter().any(|f| f.matches(payload))
+            }
+            Filter::Not { filter } => {
+                !filter.matches(payload)
+            }
         }
     }
 }
