@@ -22,6 +22,14 @@ fn default_dlq_path() -> String {
     "dlq.jsonl".to_string()
 }
 
+fn default_rate_limit_capacity() -> f64 {
+    100.0
+}
+
+fn default_rate_limit_rate() -> f64 {
+    10.0
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct ServerConfig {
     pub host: String,
@@ -29,6 +37,10 @@ pub struct ServerConfig {
     pub auth_token: Option<String>,
     #[serde(default = "default_dlq_path")]
     pub dlq_path: String,
+    #[serde(default = "default_rate_limit_capacity")]
+    pub rate_limit_capacity: f64,
+    #[serde(default = "default_rate_limit_rate")]
+    pub rate_limit_rate: f64,
 }
 
 #[derive(Debug, Deserialize, Clone)]

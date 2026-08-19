@@ -25,6 +25,8 @@ pub struct LogPayload {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
+use crate::rate_limiter::RateLimiter;
+
 /// Key: the webhook URL — sender side of the bounded channel for that worker.
 pub type WebhookChannels = HashMap<String, mpsc::Sender<LogPayload>>;
 
@@ -33,18 +35,20 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     pub metrics: Arc<AppMetrics>,
     pub webhook_channels: Arc<WebhookChannels>,
+    pub rate_limiter: Arc<RateLimiter>,
 }
 
 pub fn app_router(
     config: Arc<AppConfig>,
     metrics: Arc<AppMetrics>,
     webhook_channels: Arc<WebhookChannels>,
+    rate_limiter: Arc<RateLimiter>,
 ) -> Router {
     Router::new()
         .route("/ingest", post(ingest_handler))
         .route("/health", get(health_handler))
         .route("/metrics", get(metrics_handler))
-        .with_state(AppState { config, metrics, webhook_channels })
+        .with_state(AppState { config, metrics, webhook_channels, rate_limiter })
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> String {
@@ -90,11 +94,20 @@ impl Filter {
     }
 }
 
+#[axum::debug_handler]
 async fn ingest_handler(
     State(state): State<AppState>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: axum::http::HeaderMap,
     Json(payload): Json<LogPayload>,
 ) -> impl IntoResponse {
+    let ip = addr.ip();
+
+    if !state.rate_limiter.acquire(ip) {
+        warn!("Rate limit exceeded for IP: {}", ip);
+        return (StatusCode::TOO_MANY_REQUESTS, "Too Many Requests").into_response();
+    }
+
     state.metrics.logs_ingested_total.fetch_add(1, Ordering::Relaxed);
 
     // Auth check
@@ -162,7 +175,7 @@ mod tests {
 
     fn test_config() -> Arc<AppConfig> {
         Arc::new(AppConfig {
-            server: ServerConfig { host: "127.0.0.1".into(), port: 8080, auth_token: None, dlq_path: "dlq.jsonl".into() },
+            server: ServerConfig { host: "127.0.0.1".into(), port: 8080, auth_token: None, dlq_path: "dlq.jsonl".into(), rate_limit_capacity: 100.0, rate_limit_rate: 10.0 },
             routes: vec![
                 Route {
                     name: "test".into(),
@@ -175,7 +188,12 @@ mod tests {
     }
 
     fn test_app() -> Router {
-        app_router(test_config(), Arc::new(AppMetrics::new()), Arc::new(HashMap::new()))
+        app_router(
+            test_config(),
+            Arc::new(AppMetrics::new()),
+            Arc::new(HashMap::new()),
+            Arc::new(RateLimiter::new(100.0, 10.0)),
+        )
     }
 
     #[tokio::test]
@@ -194,6 +212,7 @@ mod tests {
                     .method("POST")
                     .uri("/ingest")
                     .header("content-type", "application/json")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 8080))))
                     .body(Body::from(payload.to_string()))
                     .unwrap(),
             )
@@ -219,6 +238,7 @@ mod tests {
                     .method("POST")
                     .uri("/ingest")
                     .header("content-type", "application/json")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 8080))))
                     .body(Body::from(payload.to_string()))
                     .unwrap(),
             )
@@ -263,5 +283,46 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_rate_limiting_enforced() {
+        let config = test_config();
+        let limiter = Arc::new(RateLimiter::new(1.0, 0.0));
+        let app = app_router(config, Arc::new(AppMetrics::new()), Arc::new(HashMap::new()), limiter);
+
+        let req_body = serde_json::json!({
+            "app": "auth-service",
+            "level": "error",
+            "message": "User failed to login"
+        });
+
+        let response1 = app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/ingest")
+                    .header("content-type", "application/json")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 8080))))
+                    .body(Body::from(req_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response1.status(), StatusCode::ACCEPTED);
+
+        let response2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/ingest")
+                    .header("content-type", "application/json")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 8080))))
+                    .body(Body::from(req_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response2.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }

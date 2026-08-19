@@ -6,6 +6,7 @@ use logstream_proxy::{
     api::{app_router, WebhookChannels},
     config::{AppConfig, Filter, Route, ServerConfig, Sink},
     metrics::AppMetrics,
+    rate_limiter::RateLimiter,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,6 +25,8 @@ fn make_config(filter: Filter, sink: Sink) -> Arc<AppConfig> {
             port: 8080,
             auth_token: None,
             dlq_path: "dlq.jsonl".into(),
+            rate_limit_capacity: 100.0,
+            rate_limit_rate: 10.0,
         },
         routes: vec![Route {
             name: "test-route".into(),
@@ -35,10 +38,14 @@ fn make_config(filter: Filter, sink: Sink) -> Arc<AppConfig> {
 }
 
 fn json_request(body: serde_json::Value) -> Request<Body> {
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+
     Request::builder()
         .method("POST")
         .uri("/ingest")
         .header("content-type", "application/json")
+        .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8080))))
         .body(Body::from(body.to_string()))
         .unwrap()
 }
@@ -48,7 +55,7 @@ fn json_request(body: serde_json::Value) -> Request<Body> {
 #[tokio::test]
 async fn health_returns_200() {
     let config = make_config(Filter::MatchAll, Sink::Stdout);
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(
@@ -70,7 +77,7 @@ async fn health_returns_200() {
 async fn ingest_rejects_invalid_auth() {
     let mut config = make_config(Filter::MatchAll, Sink::Stdout);
     Arc::get_mut(&mut config).unwrap().server.auth_token = Some("secret123".into());
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     // No token
     let response = app.clone().oneshot(json_request(serde_json::json!({"app": "a", "level": "i", "message": "m"}))).await.unwrap();
@@ -92,7 +99,7 @@ async fn ingest_rejects_invalid_auth() {
 #[tokio::test]
 async fn ingest_rejects_empty_app_field() {
     let config = make_config(Filter::MatchAll, Sink::Stdout);
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -109,7 +116,7 @@ async fn ingest_rejects_empty_app_field() {
 #[tokio::test]
 async fn ingest_rejects_empty_level_field() {
     let config = make_config(Filter::MatchAll, Sink::Stdout);
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -126,7 +133,7 @@ async fn ingest_rejects_empty_level_field() {
 #[tokio::test]
 async fn ingest_accepts_valid_payload() {
     let config = make_config(Filter::MatchAll, Sink::Stdout);
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -145,7 +152,7 @@ async fn ingest_accepts_valid_payload() {
 #[tokio::test]
 async fn filter_match_all_routes_every_log() {
     let config = make_config(Filter::MatchAll, Sink::Stdout);
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -170,7 +177,7 @@ async fn filter_field_equals_matches_correct_value() {
         },
         Sink::Stdout,
     );
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -193,7 +200,7 @@ async fn filter_field_equals_does_not_match_wrong_value() {
         },
         Sink::Stdout,
     );
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     // "info" != "error" → no route matched, but still 202 (log dropped gracefully)
     let response = app
@@ -219,7 +226,7 @@ async fn filter_field_contains_matches_substring() {
         },
         Sink::Stdout,
     );
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -242,7 +249,7 @@ async fn filter_field_contains_no_match_returns_accepted() {
         },
         Sink::Stdout,
     );
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -268,7 +275,7 @@ async fn filter_regex_match_routes_matching_log() {
         },
         Sink::Stdout,
     );
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -291,7 +298,7 @@ async fn filter_regex_match_skips_non_matching_log() {
         },
         Sink::Stdout,
     );
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -315,7 +322,7 @@ async fn sink_local_file_accepts_log() {
             path: "/tmp/test.log".into(),
         },
     );
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -339,11 +346,13 @@ async fn no_routes_still_returns_accepted() {
             port: 8080,
             auth_token: None,
             dlq_path: "dlq.jsonl".into(),
+            rate_limit_capacity: 100.0,
+            rate_limit_rate: 10.0,
         },
         routes: vec![],
         mask_rules: vec![],
     });
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -368,7 +377,7 @@ async fn sink_http_webhook_accepts_log() {
             bearer_token: Some("secret".into()),
         },
     );
-    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels());
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
 
     let response = app
         .oneshot(json_request(serde_json::json!({
@@ -380,4 +389,33 @@ async fn sink_http_webhook_accepts_log() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn test_ingest_rate_limiting() {
+    let mut config = make_config(Filter::MatchAll, Sink::Stdout);
+    Arc::get_mut(&mut config).unwrap().server.rate_limit_capacity = 1.0;
+    Arc::get_mut(&mut config).unwrap().server.rate_limit_rate = 0.0;
+
+    let app = app_router(config, Arc::new(AppMetrics::new()), empty_channels(), Arc::new(RateLimiter::new(1.0, 0.0)));
+
+    let response1 = app.clone()
+        .oneshot(json_request(serde_json::json!({
+            "app": "rl-job",
+            "level": "info",
+            "message": "Request 1"
+        })))
+        .await
+        .unwrap();
+    assert_eq!(response1.status(), StatusCode::ACCEPTED);
+
+    let response2 = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "rl-job",
+            "level": "info",
+            "message": "Request 2"
+        })))
+        .await
+        .unwrap();
+    assert_eq!(response2.status(), StatusCode::TOO_MANY_REQUESTS);
 }

@@ -69,9 +69,14 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    let rate_limiter = Arc::new(logstream_proxy::rate_limiter::RateLimiter::new(
+        config.server.rate_limit_capacity,
+        config.server.rate_limit_rate,
+    ));
+
     info!("Starting LogStream Proxy on {}:{}", config.server.host, config.server.port);
 
-    let app = app_router(config.clone(), metrics, Arc::new(webhook_channels));
+    let app = app_router(config.clone(), metrics, Arc::new(webhook_channels), rate_limiter);
     let host: std::net::IpAddr = config.server.host.parse().unwrap_or_else(|_| {
         error!("Invalid host IP: {}", config.server.host);
         std::process::exit(1);

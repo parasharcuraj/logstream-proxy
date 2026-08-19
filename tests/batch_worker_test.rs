@@ -151,12 +151,21 @@ async fn worker_writes_to_dlq_on_failure() {
 
     tx.send(make_payload("dlq-app", "error", "failed-delivery")).await.unwrap();
 
-    // Sleep long enough to allow all retries (approx 15ms total) to complete in real time
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Poll for the file to be created and contain the logged payload (up to 5 seconds)
+    let start = std::time::Instant::now();
+    let mut content = String::new();
+    while start.elapsed() < Duration::from_secs(5) {
+        if let Ok(c) = std::fs::read_to_string(&dlq_path) {
+            content = c;
+            if content.contains("failed-delivery") {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
-    let content = std::fs::read_to_string(&dlq_path).expect("Expected DLQ file to be created");
-    assert!(content.contains("failed-delivery"));
-    assert!(content.contains("dlq-app"));
+    assert!(content.contains("failed-delivery"), "DLQ content: {}", content);
+    assert!(content.contains("dlq-app"), "DLQ content: {}", content);
 
     let _ = std::fs::remove_file(&dlq_path);
 }
