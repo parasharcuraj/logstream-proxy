@@ -72,3 +72,11 @@ Sinks determine where a matched log is sent. Available types:
 - `local_file`: Appends the log to a specified file path.
 - `http_webhook`: Forwards the log to an HTTP webhook URL (optionally with a bearer token).
 
+
+## Architecture
+
+LogStream Proxy processes incoming logs in a straight-line pipeline for high throughput:
+1. **Ingest (`src/api.rs`)**: Exposes the `/ingest` HTTP endpoint, validates payload schemas, and enforces rate-limiting and authorization.
+2. **Filter & Route (`src/api.rs` & `src/config.rs`)**: Evaluates logs against configured rules (e.g. regex, substring) to determine zero or more matching sinks.
+3. **Mask (`src/masking.rs`)**: Applies PII masking rules (e.g. redacting passwords or credit cards) securely before any data leaves the process.
+4. **Dispatch (`src/batch.rs`)**: For HTTP webhook sinks, logs are sent via bounded channels to background workers which batch them up, emitting via a trait-based `WebhookSender` with exponential backoff retries and DLQ (Dead Letter Queue) on failure.
