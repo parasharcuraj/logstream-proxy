@@ -6,10 +6,14 @@ use axum::{
     Router,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 use crate::config::{AppConfig, Filter, Sink};
+use crate::metrics::AppMetrics;
 use tracing::{info, warn, error};
 use regex::Regex;
+use std::sync::atomic::Ordering;
+use tokio::sync::mpsc;
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct LogPayload {
@@ -20,21 +24,26 @@ pub struct LogPayload {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
-use crate::metrics::AppMetrics;
-use std::sync::atomic::Ordering;
+/// Key: the webhook URL — sender side of the bounded channel for that worker.
+pub type WebhookChannels = HashMap<String, mpsc::Sender<LogPayload>>;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub metrics: Arc<AppMetrics>,
+    pub webhook_channels: Arc<WebhookChannels>,
 }
 
-pub fn app_router(config: Arc<AppConfig>, metrics: Arc<AppMetrics>) -> Router {
+pub fn app_router(
+    config: Arc<AppConfig>,
+    metrics: Arc<AppMetrics>,
+    webhook_channels: Arc<WebhookChannels>,
+) -> Router {
     Router::new()
         .route("/ingest", post(ingest_handler))
         .route("/health", get(health_handler))
         .route("/metrics", get(metrics_handler))
-        .with_state(AppState { config, metrics })
+        .with_state(AppState { config, metrics, webhook_channels })
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> String {
@@ -87,6 +96,7 @@ async fn ingest_handler(
 ) -> impl IntoResponse {
     state.metrics.logs_ingested_total.fetch_add(1, Ordering::Relaxed);
 
+    // Auth check
     if let Some(token) = &state.config.server.auth_token {
         let auth_header = headers.get("authorization").and_then(|h| h.to_str().ok());
         let expected = format!("Bearer {}", token);
@@ -111,21 +121,16 @@ async fn ingest_handler(
                 Sink::LocalFile { path } => {
                     info!("Routing to file ({}): {:?}", path, payload);
                 }
-                Sink::HttpWebhook { url, bearer_token } => {
-                    info!("Routing to webhook ({}): {:?}", url, payload);
-                    let payload_clone = payload.clone();
-                    let url_clone = url.clone();
-                    let token_clone = bearer_token.clone();
-                    tokio::spawn(async move {
-                        let client = reqwest::Client::new();
-                        let mut req = client.post(&url_clone).json(&payload_clone);
-                        if let Some(token) = token_clone {
-                            req = req.bearer_auth(token);
+                Sink::HttpWebhook { url, .. } => {
+                    // Send into the bounded channel for this URL's background worker.
+                    if let Some(tx) = state.webhook_channels.get(url) {
+                        if let Err(e) = tx.try_send(payload.clone()) {
+                            error!("Webhook queue full for {}, dropping log: {}", url, e);
+                            state.metrics.logs_dropped_total.fetch_add(1, Ordering::Relaxed);
                         }
-                        if let Err(e) = req.send().await {
-                            error!("Failed to send log to webhook ({}): {}", url_clone, e);
-                        }
-                    });
+                    } else {
+                        error!("No worker found for webhook URL: {}", url);
+                    }
                 }
             }
         }
@@ -149,6 +154,7 @@ mod tests {
     
     use tower::util::ServiceExt;
     use crate::config::{ServerConfig, Route};
+    use crate::metrics::AppMetrics;
 
     fn test_config() -> Arc<AppConfig> {
         Arc::new(AppConfig {
@@ -163,9 +169,13 @@ mod tests {
         })
     }
 
+    fn test_app() -> Router {
+        app_router(test_config(), Arc::new(AppMetrics::new()), Arc::new(HashMap::new()))
+    }
+
     #[tokio::test]
     async fn test_ingest_valid_payload() {
-        let app = app_router(test_config(), Arc::new(AppMetrics::new()));
+        let app = test_app();
 
         let payload = serde_json::json!({
             "app": "auth-service",
@@ -190,7 +200,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ingest_missing_fields() {
-        let app = app_router(test_config(), Arc::new(AppMetrics::new()));
+        let app = test_app();
 
         let payload = serde_json::json!({
             "app": "",
@@ -234,7 +244,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_health_endpoint_returns_ok() {
-        let app = app_router(test_config(), Arc::new(AppMetrics::new()));
+        let app = test_app();
 
         let response = app
             .oneshot(
