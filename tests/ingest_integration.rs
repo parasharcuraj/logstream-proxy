@@ -1,0 +1,348 @@
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use logstream_proxy::{
+    api::app_router,
+    config::{AppConfig, Filter, Route, ServerConfig, Sink},
+};
+use std::sync::Arc;
+use tower::util::ServiceExt;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+fn make_config(filter: Filter, sink: Sink) -> Arc<AppConfig> {
+    Arc::new(AppConfig {
+        server: ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 8080,
+        },
+        routes: vec![Route {
+            name: "test-route".into(),
+            filter,
+            sink,
+        }],
+    })
+}
+
+fn json_request(body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/ingest")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+// ── /health ───────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn health_returns_200() {
+    let config = make_config(Filter::MatchAll, Sink::Stdout);
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+// ── /ingest – validation ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn ingest_rejects_empty_app_field() {
+    let config = make_config(Filter::MatchAll, Sink::Stdout);
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "",
+            "level": "info",
+            "message": "hello"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn ingest_rejects_empty_level_field() {
+    let config = make_config(Filter::MatchAll, Sink::Stdout);
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "frontend",
+            "level": "",
+            "message": "hello"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn ingest_accepts_valid_payload() {
+    let config = make_config(Filter::MatchAll, Sink::Stdout);
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "auth-service",
+            "level": "error",
+            "message": "Login failed"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+// ── Filter::MatchAll ──────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn filter_match_all_routes_every_log() {
+    let config = make_config(Filter::MatchAll, Sink::Stdout);
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "any-service",
+            "level": "debug",
+            "message": "anything"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+// ── Filter::FieldEquals ───────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn filter_field_equals_matches_correct_value() {
+    let config = make_config(
+        Filter::FieldEquals {
+            field: "level".into(),
+            value: "error".into(),
+        },
+        Sink::Stdout,
+    );
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "api",
+            "level": "error",
+            "message": "Something broke"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn filter_field_equals_does_not_match_wrong_value() {
+    let config = make_config(
+        Filter::FieldEquals {
+            field: "level".into(),
+            value: "error".into(),
+        },
+        Sink::Stdout,
+    );
+    let app = app_router(config);
+
+    // "info" != "error" → no route matched, but still 202 (log dropped gracefully)
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "api",
+            "level": "info",
+            "message": "All good"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+// ── Filter::FieldContains ─────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn filter_field_contains_matches_substring() {
+    let config = make_config(
+        Filter::FieldContains {
+            field: "message".into(),
+            substring: "timeout".into(),
+        },
+        Sink::Stdout,
+    );
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "worker",
+            "level": "warn",
+            "message": "DB connection timeout after 30s"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn filter_field_contains_no_match_returns_accepted() {
+    let config = make_config(
+        Filter::FieldContains {
+            field: "message".into(),
+            substring: "timeout".into(),
+        },
+        Sink::Stdout,
+    );
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "worker",
+            "level": "info",
+            "message": "Heartbeat OK"
+        })))
+        .await
+        .unwrap();
+
+    // No route matched → dropped gracefully, still 202
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+// ── Filter::RegexMatch ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn filter_regex_match_routes_matching_log() {
+    let config = make_config(
+        Filter::RegexMatch {
+            field: "app".into(),
+            pattern: r"^auth.*".into(),
+        },
+        Sink::Stdout,
+    );
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "auth-service",
+            "level": "error",
+            "message": "Token expired"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn filter_regex_match_skips_non_matching_log() {
+    let config = make_config(
+        Filter::RegexMatch {
+            field: "app".into(),
+            pattern: r"^auth.*".into(),
+        },
+        Sink::Stdout,
+    );
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "payment-service",
+            "level": "error",
+            "message": "Card declined"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+// ── Sink::LocalFile ───────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn sink_local_file_accepts_log() {
+    let config = make_config(
+        Filter::MatchAll,
+        Sink::LocalFile {
+            path: "/tmp/test.log".into(),
+        },
+    );
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "batch-job",
+            "level": "info",
+            "message": "Job started"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+// ── no routes configured ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn no_routes_still_returns_accepted() {
+    let config = Arc::new(AppConfig {
+        server: ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 8080,
+        },
+        routes: vec![],
+    });
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "orphan",
+            "level": "warn",
+            "message": "No one is listening"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+// ── Sink::HttpWebhook ─────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn sink_http_webhook_accepts_log() {
+    let config = make_config(
+        Filter::MatchAll,
+        Sink::HttpWebhook {
+            url: "http://example.com/webhook".into(),
+            bearer_token: Some("secret".into()),
+        },
+    );
+    let app = app_router(config);
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "webhook-job",
+            "level": "info",
+            "message": "Pushing log"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}

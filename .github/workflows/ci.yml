@@ -1,9 +1,9 @@
 name: CI
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "master" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "master" ]
 
 env:
   CARGO_TERM_COLOR: always
@@ -12,12 +12,32 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
+
+    - name: Cache cargo registry
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
     - name: Format
       run: cargo fmt -- --check
+
     - name: Clippy
       run: cargo clippy -- -D warnings
-    - name: Test
-      run: cargo test
+
+    - name: Test & Coverage
+      run: |
+        cargo install cargo-tarpaulin --quiet
+        cargo tarpaulin --fail-under 60 --out Lcov
+
     - name: Build
-      run: cargo build --verbose
+      run: cargo build --release --verbose
+
+    - name: Security audit
+      run: |
+        cargo install cargo-audit --quiet
+        cargo audit
