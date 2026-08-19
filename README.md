@@ -80,3 +80,11 @@ LogStream Proxy processes incoming logs in a straight-line pipeline for high thr
 2. **Filter & Route (`src/api.rs` & `src/config.rs`)**: Evaluates logs against configured rules (e.g. regex, substring) to determine zero or more matching sinks.
 3. **Mask (`src/masking.rs`)**: Applies PII masking rules (e.g. redacting passwords or credit cards) securely before any data leaves the process.
 4. **Dispatch (`src/batch.rs`)**: For HTTP webhook sinks, logs are sent via bounded channels to background workers which batch them up, emitting via a trait-based `WebhookSender` with exponential backoff retries and DLQ (Dead Letter Queue) on failure.
+
+### Coverage
+
+This project uses `cargo-tarpaulin` to enforce a minimum line coverage of 60%. Coverage is enforced on every CI run.
+To run coverage locally:
+```bash
+cargo tarpaulin --out Lcov --fail-under 60
+```
