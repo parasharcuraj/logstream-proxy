@@ -1,0 +1,98 @@
+use serde::Deserialize;
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct AppConfig {
+    pub server: ServerConfig,
+    pub routes: Vec<Route>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct Route {
+    pub name: String,
+    pub filter: Filter,
+    pub sink: Sink,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(tag = "type")]
+pub enum Filter {
+    #[serde(rename = "match_all")]
+    MatchAll,
+    #[serde(rename = "field_equals")]
+    FieldEquals { field: String, value: String },
+    #[serde(rename = "field_contains")]
+    FieldContains { field: String, substring: String },
+    #[serde(rename = "regex_match")]
+    RegexMatch { field: String, pattern: String },
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(tag = "type")]
+pub enum Sink {
+    #[serde(rename = "local_file")]
+    LocalFile { path: String },
+    #[serde(rename = "stdout")]
+    Stdout,
+    #[serde(rename = "http_webhook")]
+    HttpWebhook { url: String, bearer_token: Option<String> },
+}
+
+impl AppConfig {
+    pub fn load<P: AsRef<Path>>(path: P) -> anyhow::Result<Self> {
+        let content = fs::read_to_string(path)?;
+        let config: AppConfig = toml::from_str(&content)?;
+        Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_load_valid_config() {
+        let toml_str = r#"
+            [server]
+            host = "127.0.0.1"
+            port = 8080
+
+            [[routes]]
+            name = "error_logs"
+            [routes.filter]
+            type = "field_equals"
+            field = "level"
+            value = "error"
+            [routes.sink]
+            type = "local_file"
+            path = "/tmp/errors.log"
+
+            [[routes]]
+            name = "all_logs"
+            [routes.filter]
+            type = "match_all"
+            [routes.sink]
+            type = "stdout"
+        "#;
+
+        let config: AppConfig = toml::from_str(toml_str).expect("Failed to parse config");
+        assert_eq!(config.server.port, 8080);
+        assert_eq!(config.routes.len(), 2);
+        assert_eq!(config.routes[0].name, "error_logs");
+        
+        match &config.routes[0].filter {
+            Filter::FieldEquals { field, value } => {
+                assert_eq!(field, "level");
+                assert_eq!(value, "error");
+            }
+            _ => panic!("Expected FieldEquals filter"),
+        }
+    }
+}
