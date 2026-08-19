@@ -10,6 +10,8 @@ use logstream_proxy::s3::{S3Worker, DefaultS3Uploader};
 use logstream_proxy::config::{AppConfig, Sink};
 use logstream_proxy::metrics::AppMetrics;
 
+use clap::{Parser, Subcommand};
+
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Cli {
@@ -21,6 +23,20 @@ struct Cli {
     flush_secs: u64,
     #[arg(long, default_value_t = 1000)]
     queue_capacity: usize,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+enum Commands {
+    /// Start the proxy server (default)
+    Serve,
+    /// Replay logs from the Dead Letter Queue
+    Replay {
+        #[arg(long, default_value = "dlq.jsonl")]
+        dlq: String,
+    },
 }
 
 async fn shutdown_signal() {
@@ -60,6 +76,40 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     let metrics = Arc::new(AppMetrics::new());
+    if let Some(Commands::Replay { dlq }) = cli.command {
+        info!("Starting DLQ replay from file: {}", dlq);
+        if let Ok(file) = std::fs::File::open(&dlq) {
+            use std::io::{BufRead, BufReader};
+            let reader = BufReader::new(file);
+            let mut count = 0;
+            let client = reqwest::Client::new();
+            let ingest_url = format!("http://127.0.0.1:{}/ingest", config.server.port);
+            let auth_header = config.server.auth_token.clone().unwrap_or_default();
+            for line in reader.lines() {
+                if let Ok(content) = line {
+                    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&content) {
+                        let mut req = client.post(&ingest_url).json(&payload);
+                        if !auth_header.is_empty() {
+                            req = req.header("authorization", &auth_header);
+                        }
+                        if let Err(e) = req.send().await {
+                            error!("Failed to replay log: {}", e);
+                        } else {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            info!("Successfully replayed {} logs.", count);
+            if count > 0 {
+                let _ = std::fs::remove_file(&dlq);
+                info!("Removed DLQ file after successful replay.");
+            }
+        } else {
+            error!("Could not open DLQ file: {}", dlq);
+        }
+        return Ok(());
+    }
 
     let mut webhook_channels = HashMap::new();
     let mut s3_channels = HashMap::new();
@@ -145,14 +195,46 @@ async fn main() -> anyhow::Result<()> {
     watcher.watch(std::path::Path::new(&cli.config), notify::RecursiveMode::NonRecursive)?;
     let _watcher = watcher;
 
-    let rate_limiter = Arc::new(logstream_proxy::rate_limiter::RateLimiter::new(
-        config.server.rate_limit_capacity,
-        config.server.rate_limit_rate,
-    ));
+    let rate_limiter = Arc::new(if let Some(url) = &config.server.redis_url {
+    let mut transformers = HashMap::new();
+    for route in &config.routes {
+        if let Some(wasm_file) = &route.wasm_transform {
+            if !transformers.contains_key(wasm_file) {
+                match logstream_proxy::wasm::WasmTransformer::new(wasm_file) {
+                    Ok(t) => {
+                        transformers.insert(wasm_file.clone(), Arc::new(t));
+                    }
+                    Err(e) => {
+                        error!("Failed to load wasm transform {}: {}", wasm_file, e);
+                    }
+                }
+            }
+        }
+    }
+    let wasm_transformers = Arc::new(transformers);
+        match logstream_proxy::rate_limiter::RedisRateLimiter::new(
+            url,
+            config.server.rate_limit_capacity,
+            config.server.rate_limit_rate,
+        ) {
+            Ok(redis_limiter) => logstream_proxy::rate_limiter::RateLimiter::Redis(redis_limiter),
+            Err(e) => {
+                error!("Failed to connect to Redis for rate limiting ({}): {}", url, e);
+                std::process::exit(1);
+            }
+        }
+    } else {
+        logstream_proxy::rate_limiter::RateLimiter::InMemory(
+            logstream_proxy::rate_limiter::InMemoryRateLimiter::new(
+                config.server.rate_limit_capacity,
+                config.server.rate_limit_rate,
+            ),
+        )
+    });
 
     info!("Starting LogStream Proxy on {}:{}", config.server.host, config.server.port);
 
-    let app = app_router(shared_config.clone(), metrics, shared_webhook_channels.clone(), shared_s3_channels.clone(), rate_limiter);
+    let app = app_router(shared_config.clone(), metrics, shared_webhook_channels.clone(), shared_s3_channels.clone(), rate_limiter, wasm_transformers);
     let host: std::net::IpAddr = config.server.host.parse().unwrap_or_else(|_| {
         error!("Invalid host IP: {}", config.server.host);
         std::process::exit(1);

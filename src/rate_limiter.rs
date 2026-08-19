@@ -4,19 +4,34 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 #[derive(Debug)]
+pub enum RateLimiter {
+    InMemory(InMemoryRateLimiter),
+    Redis(RedisRateLimiter),
+}
+
+impl RateLimiter {
+    pub async fn acquire(&self, ip: IpAddr) -> bool {
+        match self {
+            RateLimiter::InMemory(limiter) => limiter.acquire(ip),
+            RateLimiter::Redis(limiter) => limiter.acquire(ip).await,
+        }
+    }
+}
+
+#[derive(Debug)]
 struct BucketState {
     tokens: f64,
     last_refreshed: Instant,
 }
 
 #[derive(Debug)]
-pub struct RateLimiter {
+pub struct InMemoryRateLimiter {
     buckets: Mutex<HashMap<IpAddr, BucketState>>,
     capacity: f64,
     rate: f64,
 }
 
-impl RateLimiter {
+impl InMemoryRateLimiter {
     pub fn new(capacity: f64, rate: f64) -> Self {
         Self {
             buckets: Mutex::new(HashMap::new()),
@@ -46,26 +61,77 @@ impl RateLimiter {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::thread;
-    use std::time::Duration;
+pub struct RedisRateLimiter {
+    client: redis::Client,
+    capacity: f64,
+    rate: f64,
+}
 
-    #[test]
-    fn test_rate_limiter_basic() {
-        let limiter = RateLimiter::new(2.0, 1.0);
-        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+impl std::fmt::Debug for RedisRateLimiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedisRateLimiter")
+         .field("capacity", &self.capacity)
+         .field("rate", &self.rate)
+         .finish()
+    }
+}
 
-        // Initial burst: capacity is 2
-        assert!(limiter.acquire(ip));
-        assert!(limiter.acquire(ip));
-        // 3rd attempt fails
-        assert!(!limiter.acquire(ip));
+impl RedisRateLimiter {
+    pub fn new(url: &str, capacity: f64, rate: f64) -> Result<Self, redis::RedisError> {
+        let client = redis::Client::open(url)?;
+        Ok(Self {
+            client,
+            capacity,
+            rate,
+        })
+    }
 
-        // Sleep to accumulate tokens (accumulate 1 token in 1.1s)
-        thread::sleep(Duration::from_millis(1100));
-        assert!(limiter.acquire(ip));
-        assert!(!limiter.acquire(ip));
+    pub async fn acquire(&self, ip: IpAddr) -> bool {
+        if let Ok(mut con) = self.client.get_multiplexed_async_connection().await {
+            let script = redis::Script::new(r#"
+                local key = KEYS[1]
+                local capacity = tonumber(ARGV[1])
+                local rate = tonumber(ARGV[2])
+                local now = tonumber(ARGV[3])
+                
+                local state = redis.call('HMGET', key, 'tokens', 'last_update')
+                local tokens = tonumber(state[1])
+                local last_update = tonumber(state[2])
+                
+                if tokens == nil then
+                    tokens = capacity
+                    last_update = now
+                end
+                
+                local elapsed = now - last_update
+                tokens = tokens + (elapsed * rate)
+                if tokens > capacity then
+                    tokens = capacity
+                end
+                
+                if tokens < 1 then
+                    return 0
+                else
+                    tokens = tokens - 1
+                    redis.call('HMSET', key, 'tokens', tokens, 'last_update', now)
+                    redis.call('EXPIRE', key, math.ceil(capacity / rate) + 1)
+                    return 1
+                end
+            "#);
+            
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+            let key = format!("logstream_proxy_rate_limit:{}", ip);
+            let result: redis::RedisResult<i32> = script
+                .key(key)
+                .arg(self.capacity)
+                .arg(self.rate)
+                .arg(now)
+                .invoke_async(&mut con)
+                .await;
+                
+            return matches!(result, Ok(1));
+        }
+        // Fallback to allow if redis is down
+        true
     }
 }

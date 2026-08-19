@@ -41,12 +41,15 @@ pub struct ServerConfig {
     pub rate_limit_capacity: f64,
     #[serde(default = "default_rate_limit_rate")]
     pub rate_limit_rate: f64,
+    pub redis_url: Option<String>,
+    pub api_keys: Option<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct Route {
     pub name: String,
     pub filter: Filter,
+    pub wasm_transform: Option<String>,
     #[serde(alias = "sink", deserialize_with = "deserialize_sinks")]
     pub sinks: Vec<Sink>,
 }
@@ -80,11 +83,17 @@ pub enum Filter {
     #[serde(rename = "regex_match")]
     RegexMatch { field: String, pattern: String },
     #[serde(rename = "and")]
+    /// Matches if ALL of the nested filters match.
     And { filters: Vec<Filter> },
     #[serde(rename = "or")]
+    /// Matches if ANY of the nested filters match.
     Or { filters: Vec<Filter> },
     #[serde(rename = "not")]
+    /// Matches if the nested filter does NOT match.
     Not { filter: Box<Filter> },
+    #[serde(rename = "sample")]
+    /// Randomly sample logs: percentage between 0 and 100.
+    Sample { percentage: u8 },
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
