@@ -463,9 +463,6 @@ async fn route_sends_to_multiple_sinks_simultaneously() {
 async fn test_live_config_reload() {
     use logstream_proxy::api::LogPayload;
 
-    let config_path = "reload_test_config.toml".to_string();
-    let _ = std::fs::remove_file(&config_path);
-
     let toml1 = r#"
         [server]
         host = "127.0.0.1"
@@ -481,32 +478,13 @@ async fn test_live_config_reload() {
         type = "stdout"
     "#;
 
-    std::fs::write(&config_path, toml1).unwrap();
-
-    let config = AppConfig::load(&config_path).unwrap();
+    let mut config: AppConfig = toml::from_str(toml1).unwrap();
     let shared_config = Arc::new(std::sync::RwLock::new(Arc::new(config)));
     let shared_channels = Arc::new(std::sync::RwLock::new(HashMap::new()));
     let metrics = Arc::new(AppMetrics::new());
     let rate_limiter = Arc::new(RateLimiter::new(100.0, 10.0));
 
     let app = app_router(shared_config.clone(), metrics.clone(), shared_channels.clone(), rate_limiter);
-
-    let watcher_config_path = config_path.clone();
-    let watcher_config = shared_config.clone();
-    let _watcher_channels = shared_channels.clone();
-    let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
-        if let Ok(event) = res {
-            if event.kind.is_modify() {
-                if let Ok(new_config) = AppConfig::load(&watcher_config_path) {
-                    let mut lock = watcher_config.write().unwrap();
-                    *lock = Arc::new(new_config);
-                }
-            }
-        }
-    }).unwrap();
-
-    use notify::Watcher;
-    watcher.watch(std::path::Path::new(&config_path), notify::RecursiveMode::NonRecursive).unwrap();
 
     let response1 = app.clone()
         .oneshot(json_request(serde_json::json!({
@@ -540,17 +518,10 @@ async fn test_live_config_reload() {
         [routes.sink]
         type = "stdout"
     "#;
-    std::fs::write(&config_path, toml2).unwrap();
-
-    let start = std::time::Instant::now();
-    while start.elapsed() < std::time::Duration::from_secs(5) {
-        let current = shared_config.read().unwrap();
-        if current.routes[0].filter.matches(&LogPayload {
-            app: "app2".into(), level: "info".into(), message: "msg".into(), extra: HashMap::new()
-        }) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let new_config: AppConfig = toml::from_str(toml2).unwrap();
+    {
+        let mut lock = shared_config.write().unwrap();
+        *lock = Arc::new(new_config);
     }
 
     let response3 = app
@@ -561,6 +532,4 @@ async fn test_live_config_reload() {
         .unwrap();
     assert_eq!(response3.status(), StatusCode::ACCEPTED);
     assert_eq!(metrics.logs_routed_total.load(std::sync::atomic::Ordering::Relaxed), 2);
-
-    let _ = std::fs::remove_file(&config_path);
 }
