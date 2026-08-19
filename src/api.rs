@@ -16,9 +16,13 @@ use regex::Regex;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+use validator::Validate;
+
+#[derive(Debug, Deserialize, Serialize, Clone, Validate)]
 pub struct LogPayload {
+    #[validate(length(min = 1, message = "app field cannot be empty"))]
     pub app: String,
+    #[validate(length(min = 1, message = "level field cannot be empty"))]
     pub level: String,
     pub message: String,
     #[serde(flatten)]
@@ -124,8 +128,12 @@ async fn ingest_handler(
         }
     }
 
-    if payload.app.is_empty() || payload.level.is_empty() {
-        return (StatusCode::BAD_REQUEST, "Missing required fields (app, level)").into_response();
+    if let Err(e) = payload.validate() {
+        let err_body = serde_json::json!({
+            "error": "Validation failed",
+            "details": e.to_string()
+        });
+        return (StatusCode::BAD_REQUEST, axum::Json(err_body)).into_response();
     }
 
     // Apply PII masking rules before routing to any sink.

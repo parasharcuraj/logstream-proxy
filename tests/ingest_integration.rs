@@ -111,6 +111,9 @@ async fn ingest_rejects_empty_app_field() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
+    assert!(body_str.contains("app field cannot be empty"));
 }
 
 #[tokio::test]
@@ -128,6 +131,9 @@ async fn ingest_rejects_empty_level_field() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
+    assert!(body_str.contains("level field cannot be empty"));
 }
 
 #[tokio::test]
