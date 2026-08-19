@@ -23,6 +23,7 @@ fn make_config(filter: Filter, sink: Sink) -> Arc<AppConfig> {
             host: "127.0.0.1".into(),
             port: 8080,
             auth_token: None,
+            dlq_path: "dlq.jsonl".into(),
         },
         routes: vec![Route {
             name: "test-route".into(),
@@ -337,6 +338,7 @@ async fn no_routes_still_returns_accepted() {
             host: "127.0.0.1".into(),
             port: 8080,
             auth_token: None,
+            dlq_path: "dlq.jsonl".into(),
         },
         routes: vec![],
         mask_rules: vec![],

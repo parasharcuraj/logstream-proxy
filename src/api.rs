@@ -162,7 +162,7 @@ mod tests {
 
     fn test_config() -> Arc<AppConfig> {
         Arc::new(AppConfig {
-            server: ServerConfig { host: "127.0.0.1".into(), port: 8080, auth_token: None },
+            server: ServerConfig { host: "127.0.0.1".into(), port: 8080, auth_token: None, dlq_path: "dlq.jsonl".into() },
             routes: vec![
                 Route {
                     name: "test".into(),

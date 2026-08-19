@@ -18,11 +18,17 @@ pub struct MaskRule {
     pub replacement: String,
 }
 
+fn default_dlq_path() -> String {
+    "dlq.jsonl".to_string()
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
     pub auth_token: Option<String>,
+    #[serde(default = "default_dlq_path")]
+    pub dlq_path: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]

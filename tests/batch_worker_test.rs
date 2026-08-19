@@ -55,6 +55,8 @@ async fn worker_flushes_batch_on_interval() {
         receiver: rx,
         batch_size: 10,                        // batch up to 10
         flush_interval: Duration::from_millis(300), // flush every 300 ms
+        dlq_path: "dlq.jsonl".into(),
+        retry_delay: Duration::from_millis(500),
     };
     tokio::spawn(worker.run());
 
@@ -104,6 +106,8 @@ async fn worker_flushes_when_batch_size_reached() {
         receiver: rx,
         batch_size: 3,                          // flush exactly on 3
         flush_interval: Duration::from_secs(60), // very long — should flush by size
+        dlq_path: "dlq.jsonl".into(),
+        retry_delay: Duration::from_millis(500),
     };
     tokio::spawn(worker.run());
 
@@ -121,4 +125,38 @@ async fn worker_flushes_when_batch_size_reached() {
     let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(parsed.is_array());
     assert_eq!(parsed.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn worker_writes_to_dlq_on_failure() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener); // drop it so connection fails
+
+    let url = format!("http://{}/collect", addr);
+    let (tx, rx) = mpsc::channel(100);
+    let dlq_path = "dlq_test_failure.jsonl".to_string();
+    let _ = std::fs::remove_file(&dlq_path);
+
+    let worker = WebhookWorker {
+        url,
+        token: None,
+        receiver: rx,
+        batch_size: 1,
+        flush_interval: Duration::from_secs(60),
+        dlq_path: dlq_path.clone(),
+        retry_delay: Duration::from_millis(1),
+    };
+    tokio::spawn(worker.run());
+
+    tx.send(make_payload("dlq-app", "error", "failed-delivery")).await.unwrap();
+
+    // Sleep long enough to allow all retries (approx 15ms total) to complete in real time
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let content = std::fs::read_to_string(&dlq_path).expect("Expected DLQ file to be created");
+    assert!(content.contains("failed-delivery"));
+    assert!(content.contains("dlq-app"));
+
+    let _ = std::fs::remove_file(&dlq_path);
 }

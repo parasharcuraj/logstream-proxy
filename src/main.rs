@@ -60,6 +60,8 @@ async fn main() -> anyhow::Result<()> {
                 receiver: rx,
                 batch_size: cli.batch_size,
                 flush_interval: Duration::from_secs(cli.flush_secs),
+                dlq_path: config.server.dlq_path.clone(),
+                retry_delay: Duration::from_millis(500),
             };
             info!("Spawning batch worker for webhook: {}", url);
             tokio::spawn(worker.run());

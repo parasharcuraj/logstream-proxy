@@ -2,6 +2,8 @@ use crate::api::LogPayload;
 use tokio::sync::mpsc;
 use tokio::time::{interval, Duration};
 use tracing::{error, info};
+use tokio::fs::OpenOptions;
+use tokio::io::AsyncWriteExt;
 
 pub struct WebhookWorker {
     pub url: String,
@@ -9,6 +11,8 @@ pub struct WebhookWorker {
     pub receiver: mpsc::Receiver<LogPayload>,
     pub batch_size: usize,
     pub flush_interval: Duration,
+    pub dlq_path: String,
+    pub retry_delay: Duration,
 }
 
 impl WebhookWorker {
@@ -50,7 +54,7 @@ impl WebhookWorker {
 
     async fn send_batch(&self, client: &reqwest::Client, batch: &[LogPayload]) {
         let mut attempt = 0;
-        let mut delay = Duration::from_millis(500);
+        let mut delay = self.retry_delay;
         
         loop {
             let mut req = client.post(&self.url).json(batch);
@@ -73,7 +77,10 @@ impl WebhookWorker {
 
             attempt += 1;
             if attempt >= 5 {
-                error!("Webhook {} failed after 5 attempts, dropping batch of {}", self.url, batch.len());
+                error!("Webhook {} failed after 5 attempts, writing batch of {} to DLQ ({})", self.url, batch.len(), self.dlq_path);
+                if let Err(e) = self.write_to_dlq(batch).await {
+                    error!("Failed to write to DLQ: {}", e);
+                }
                 break;
             }
             
@@ -81,5 +88,22 @@ impl WebhookWorker {
             tokio::time::sleep(delay).await;
             delay *= 2; // exponential backoff
         }
+    }
+
+    async fn write_to_dlq(&self, batch: &[LogPayload]) -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.dlq_path)
+            .await?;
+
+        for payload in batch {
+            if let Ok(serialized) = serde_json::to_string(payload) {
+                file.write_all(serialized.as_bytes()).await?;
+                file.write_all(b"\n").await?;
+            }
+        }
+        file.flush().await?;
+        Ok(())
     }
 }
