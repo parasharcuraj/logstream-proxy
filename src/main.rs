@@ -49,23 +49,25 @@ async fn main() -> anyhow::Result<()> {
     // Spin up one background WebhookWorker per unique webhook URL found in routes.
     let mut webhook_channels = HashMap::new();
     for route in &config.routes {
-        if let Sink::HttpWebhook { url, bearer_token } = &route.sink {
-            if webhook_channels.contains_key(url) {
-                continue; // Already spawned a worker for this URL
+        for sink in &route.sinks {
+            if let Sink::HttpWebhook { url, bearer_token } = sink {
+                if webhook_channels.contains_key(url) {
+                    continue; // Already spawned a worker for this URL
+                }
+                let (tx, rx) = mpsc::channel(cli.queue_capacity);
+                let worker = WebhookWorker {
+                    url: url.clone(),
+                    token: bearer_token.clone(),
+                    receiver: rx,
+                    batch_size: cli.batch_size,
+                    flush_interval: Duration::from_secs(cli.flush_secs),
+                    dlq_path: config.server.dlq_path.clone(),
+                    retry_delay: Duration::from_millis(500),
+                };
+                info!("Spawning batch worker for webhook: {}", url);
+                tokio::spawn(worker.run());
+                webhook_channels.insert(url.clone(), tx);
             }
-            let (tx, rx) = mpsc::channel(cli.queue_capacity);
-            let worker = WebhookWorker {
-                url: url.clone(),
-                token: bearer_token.clone(),
-                receiver: rx,
-                batch_size: cli.batch_size,
-                flush_interval: Duration::from_secs(cli.flush_secs),
-                dlq_path: config.server.dlq_path.clone(),
-                retry_delay: Duration::from_millis(500),
-            };
-            info!("Spawning batch worker for webhook: {}", url);
-            tokio::spawn(worker.run());
-            webhook_channels.insert(url.clone(), tx);
         }
     }
 

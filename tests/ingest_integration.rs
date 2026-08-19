@@ -31,7 +31,7 @@ fn make_config(filter: Filter, sink: Sink) -> Arc<AppConfig> {
         routes: vec![Route {
             name: "test-route".into(),
             filter,
-            sink,
+            sinks: vec![sink],
         }],
         mask_rules: vec![],
     })
@@ -418,4 +418,43 @@ async fn test_ingest_rate_limiting() {
         .await
         .unwrap();
     assert_eq!(response2.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn route_sends_to_multiple_sinks_simultaneously() {
+    let dlq_path = "dlq.jsonl".to_string();
+    let config = Arc::new(AppConfig {
+        server: ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 8080,
+            auth_token: None,
+            dlq_path,
+            rate_limit_capacity: 100.0,
+            rate_limit_rate: 10.0,
+        },
+        routes: vec![Route {
+            name: "multi-sink".into(),
+            filter: Filter::MatchAll,
+            sinks: vec![
+                Sink::Stdout,
+                Sink::LocalFile { path: "/tmp/multi1.log".into() },
+            ],
+        }],
+        mask_rules: vec![],
+    });
+
+    let metrics = Arc::new(AppMetrics::new());
+    let app = app_router(config.clone(), metrics.clone(), empty_channels(), Arc::new(RateLimiter::new(100.0, 10.0)));
+
+    let response = app
+        .oneshot(json_request(serde_json::json!({
+            "app": "fanout-job",
+            "level": "info",
+            "message": "Testing fanout"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(metrics.logs_routed_total.load(std::sync::atomic::Ordering::Relaxed), 2);
 }

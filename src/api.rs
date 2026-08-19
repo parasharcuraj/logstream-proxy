@@ -130,23 +130,25 @@ async fn ingest_handler(
     for route in &state.config.routes {
         if route.filter.matches(&payload) {
             routed = true;
-            state.metrics.logs_routed_total.fetch_add(1, Ordering::Relaxed);
-            match &route.sink {
-                Sink::Stdout => {
-                    info!("Routing to stdout: {:?}", payload);
-                }
-                Sink::LocalFile { path } => {
-                    info!("Routing to file ({}): {:?}", path, payload);
-                }
-                Sink::HttpWebhook { url, .. } => {
-                    // Send into the bounded channel for this URL's background worker.
-                    if let Some(tx) = state.webhook_channels.get(url) {
-                        if let Err(e) = tx.try_send(payload.clone()) {
-                            error!("Webhook queue full for {}, dropping log: {}", url, e);
-                            state.metrics.logs_dropped_total.fetch_add(1, Ordering::Relaxed);
+            for sink in &route.sinks {
+                state.metrics.logs_routed_total.fetch_add(1, Ordering::Relaxed);
+                match sink {
+                    Sink::Stdout => {
+                        info!("Routing to stdout: {:?}", payload);
+                    }
+                    Sink::LocalFile { path } => {
+                        info!("Routing to file ({}): {:?}", path, payload);
+                    }
+                    Sink::HttpWebhook { url, .. } => {
+                        // Send into the bounded channel for this URL's background worker.
+                        if let Some(tx) = state.webhook_channels.get(url) {
+                            if let Err(e) = tx.try_send(payload.clone()) {
+                                error!("Webhook queue full for {}, dropping log: {}", url, e);
+                                state.metrics.logs_dropped_total.fetch_add(1, Ordering::Relaxed);
+                            }
+                        } else {
+                            error!("No worker found for webhook URL: {}", url);
                         }
-                    } else {
-                        error!("No worker found for webhook URL: {}", url);
                     }
                 }
             }
@@ -180,7 +182,7 @@ mod tests {
                 Route {
                     name: "test".into(),
                     filter: Filter::FieldEquals { field: "level".into(), value: "error".into() },
-                    sink: Sink::Stdout,
+                    sinks: vec![Sink::Stdout],
                 }
             ],
             mask_rules: vec![],

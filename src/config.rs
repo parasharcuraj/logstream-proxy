@@ -47,7 +47,25 @@ pub struct ServerConfig {
 pub struct Route {
     pub name: String,
     pub filter: Filter,
-    pub sink: Sink,
+    #[serde(alias = "sink", deserialize_with = "deserialize_sinks")]
+    pub sinks: Vec<Sink>,
+}
+
+fn deserialize_sinks<'de, D>(deserializer: D) -> Result<Vec<Sink>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SingleOrList {
+        Single(Sink),
+        List(Vec<Sink>),
+    }
+
+    match SingleOrList::deserialize(deserializer)? {
+        SingleOrList::Single(s) => Ok(vec![s]),
+        SingleOrList::List(l) => Ok(l),
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
