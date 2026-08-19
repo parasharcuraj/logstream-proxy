@@ -378,7 +378,7 @@ async fn no_routes_still_returns_accepted() {
 async fn sink_http_webhook_accepts_log() {
     let config = make_config(
         Filter::MatchAll,
-        Sink::HttpWebhook {
+        Sink::HttpWebhook { compression: None,
             url: "http://example.com/webhook".into(),
             bearer_token: Some("secret".into()),
         },

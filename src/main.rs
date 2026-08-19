@@ -66,7 +66,7 @@ async fn main() -> anyhow::Result<()> {
 
     for route in &config.routes {
         for sink in &route.sinks {
-            if let Sink::HttpWebhook { url, bearer_token } = sink {
+            if let Sink::HttpWebhook { url, bearer_token, compression } = sink {
                 if webhook_channels.contains_key(url) {
                     continue;
                 }
@@ -74,6 +74,7 @@ async fn main() -> anyhow::Result<()> {
                 let worker = WebhookWorker {
                     url: url.clone(),
                     token: bearer_token.clone(),
+                    compression: *compression,
                     receiver: rx,
                     batch_size: cli.batch_size,
                     flush_interval: tokio::time::Duration::from_secs(cli.flush_secs),
@@ -116,12 +117,13 @@ async fn main() -> anyhow::Result<()> {
                         let mut handles = watcher_handles.lock().unwrap();
                         for route in &new_config.routes {
                             for sink in &route.sinks {
-                                if let Sink::HttpWebhook { url, bearer_token } = sink {
+                                if let Sink::HttpWebhook { url, bearer_token, compression } = sink {
                                     if !channels.contains_key(url) {
                                         let (worker_tx, worker_rx) = mpsc::channel(cli_queue_capacity);
                                         let worker = WebhookWorker {
                                             url: url.clone(),
                                             token: bearer_token.clone(),
+                                            compression: *compression,
                                             receiver: worker_rx,
                                             batch_size: cli_batch_size,
                                             flush_interval: tokio::time::Duration::from_secs(cli_flush_secs),

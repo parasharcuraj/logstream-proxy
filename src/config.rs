@@ -81,6 +81,13 @@ pub enum Filter {
     RegexMatch { field: String, pattern: String },
 }
 
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Compression {
+    Gzip,
+    Zstd,
+}
+
 #[derive(Debug, Deserialize, Clone)]
 #[serde(tag = "type")]
 pub enum Sink {
@@ -89,7 +96,7 @@ pub enum Sink {
     #[serde(rename = "stdout")]
     Stdout,
     #[serde(rename = "http_webhook")]
-    HttpWebhook { url: String, bearer_token: Option<String> },
+    HttpWebhook { url: String, bearer_token: Option<String>, compression: Option<Compression> },
 }
 
 impl AppConfig {

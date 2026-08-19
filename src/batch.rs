@@ -1,15 +1,18 @@
 use crate::api::LogPayload;
+use crate::config::Compression;
 use tokio::sync::mpsc;
 use tokio::time::{interval, Duration};
 use tracing::{error, info};
 use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
 use std::sync::Arc;
-
+use std::io::Write;
+use flate2::write::GzEncoder;
+use flate2::Compression as FlateCompression;
 
 #[async_trait::async_trait]
 pub trait WebhookSender: Send + Sync {
-    async fn send(&self, url: &str, token: Option<&str>, batch: &[LogPayload]) -> Result<(), reqwest::Error>;
+    async fn send(&self, url: &str, token: Option<&str>, compression: Option<Compression>, batch: &[LogPayload]) -> Result<(), reqwest::Error>;
 }
 
 pub struct ReqwestSender {
@@ -22,14 +25,32 @@ impl ReqwestSender {
     }
 }
 
-
 #[async_trait::async_trait]
 impl WebhookSender for ReqwestSender {
-    async fn send(&self, url: &str, token: Option<&str>, batch: &[LogPayload]) -> Result<(), reqwest::Error> {
-        let mut req = self.client.post(url).json(batch);
+    async fn send(&self, url: &str, token: Option<&str>, compression: Option<Compression>, batch: &[LogPayload]) -> Result<(), reqwest::Error> {
+        let serialized = serde_json::to_string(batch).unwrap();
+        
+        let mut req = self.client.post(url);
         if let Some(t) = token {
             req = req.bearer_auth(t);
         }
+
+        match compression {
+            Some(Compression::Gzip) => {
+                let mut encoder = GzEncoder::new(Vec::new(), FlateCompression::default());
+                encoder.write_all(serialized.as_bytes()).unwrap();
+                let compressed = encoder.finish().unwrap();
+                req = req.header("Content-Encoding", "gzip").header("Content-Type", "application/json").body(compressed);
+            }
+            Some(Compression::Zstd) => {
+                let compressed = zstd::encode_all(serialized.as_bytes(), 0).unwrap();
+                req = req.header("Content-Encoding", "zstd").header("Content-Type", "application/json").body(compressed);
+            }
+            None => {
+                req = req.header("Content-Type", "application/json").body(serialized);
+            }
+        }
+        
         let resp = req.send().await?;
         resp.error_for_status().map(|_| ())
     }
@@ -38,6 +59,7 @@ impl WebhookSender for ReqwestSender {
 pub struct WebhookWorker {
     pub url: String,
     pub token: Option<String>,
+    pub compression: Option<Compression>,
     pub receiver: mpsc::Receiver<LogPayload>,
     pub batch_size: usize,
     pub flush_interval: Duration,
@@ -86,7 +108,7 @@ impl WebhookWorker {
         let mut attempt = 0;
         
         loop {
-            match self.sender.send(&self.url, self.token.as_deref(), batch).await {
+            match self.sender.send(&self.url, self.token.as_deref(), self.compression, batch).await {
                 Ok(_) => {
                     info!("Successfully sent batch of {} logs to {}", batch.len(), self.url);
                     break;
@@ -152,12 +174,10 @@ mod tests {
         attempts: Arc<AtomicUsize>,
     }
 
-    
     #[async_trait::async_trait]
-impl WebhookSender for MockFailingSender {
-        async fn send(&self, _url: &str, _token: Option<&str>, _batch: &[LogPayload]) -> Result<(), reqwest::Error> {
+    impl WebhookSender for MockFailingSender {
+        async fn send(&self, _url: &str, _token: Option<&str>, _compression: Option<Compression>, _batch: &[LogPayload]) -> Result<(), reqwest::Error> {
             self.attempts.fetch_add(1, Ordering::SeqCst);
-            // We simulate a reqwest error. It's tricky to instantiate a real reqwest::Error but we can mock an Err with some dummy URL parsing error or similar.
             Err(reqwest::Client::new().get("http://[:::1]").build().unwrap_err())
         }
     }
@@ -172,6 +192,7 @@ impl WebhookSender for MockFailingSender {
         let worker = WebhookWorker {
             url: "http://dummy".to_string(),
             token: None,
+            compression: None,
             receiver: rx,
             batch_size: 1,
             flush_interval: Duration::from_millis(100),
@@ -189,10 +210,7 @@ impl WebhookSender for MockFailingSender {
 
         worker.send_batch(&batch).await;
 
-        // It should attempt 5 times
         assert_eq!(attempts.load(Ordering::SeqCst), 5);
-
-        // Check if DLQ file was written
         let content = std::fs::read_to_string(dlq_file.path()).unwrap();
         assert!(content.contains("test message"));
     }

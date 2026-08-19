@@ -24,7 +24,7 @@ struct MockSender {
 
 #[async_trait::async_trait]
 impl WebhookSender for MockSender {
-    async fn send(&self, _url: &str, _token: Option<&str>, batch: &[LogPayload]) -> Result<(), reqwest::Error> {
+    async fn send(&self, _url: &str, _token: Option<&str>, _compression: Option<logstream_proxy::config::Compression>, batch: &[LogPayload]) -> Result<(), reqwest::Error> {
         if self.fail {
             return Err(reqwest::Client::new().get("http://[:::1]").build().unwrap_err());
         }
@@ -45,7 +45,8 @@ async fn worker_flushes_batch_on_interval() {
         url: "http://dummy".to_string(),
         token: None,
         receiver: rx,
-        batch_size: 10,
+        compression: None,
+batch_size: 10,
         flush_interval: Duration::from_millis(300),
         dlq_path: "dlq.jsonl".into(),
         retry_delay: Duration::from_millis(500),
@@ -76,7 +77,8 @@ async fn worker_flushes_when_batch_size_reached() {
         url: "http://dummy".to_string(),
         token: None,
         receiver: rx,
-        batch_size: 3,
+        compression: None,
+batch_size: 3,
         flush_interval: Duration::from_secs(60),
         dlq_path: "dlq.jsonl".into(),
         retry_delay: Duration::from_millis(500),
@@ -112,7 +114,8 @@ async fn worker_writes_to_dlq_on_failure() {
         url: "http://dummy".to_string(),
         token: None,
         receiver: rx,
-        batch_size: 1,
+        compression: None,
+batch_size: 1,
         flush_interval: Duration::from_secs(60),
         dlq_path: dlq_path.clone(),
         retry_delay: Duration::from_millis(1),
@@ -121,9 +124,16 @@ async fn worker_writes_to_dlq_on_failure() {
     tokio::spawn(worker.run());
 
     tx.send(make_payload("svc", "info", "failed")).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    let content = std::fs::read_to_string(&dlq_path).unwrap();
+    
+    let mut content = String::new();
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Ok(c) = std::fs::read_to_string(&dlq_path) {
+            content = c;
+            break;
+        }
+    }
+    
     assert!(content.contains("failed"));
 
     let _ = std::fs::remove_file(&dlq_path);

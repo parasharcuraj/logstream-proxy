@@ -19,6 +19,8 @@ clap = { version = "4.6.6", features = ["derive"] }
 notify = "6.1.1"
 validator = { version = "0.21.0", features = ["derive"] }
 async-trait = "0.1.92"
+flate2 = "1.1.9"
+zstd = "0.13.3"
 
 [dev-dependencies]
 http-body-util = "0.1.5"
