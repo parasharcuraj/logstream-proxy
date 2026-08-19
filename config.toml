@@ -1,0 +1,20 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[[routes]]
+name = "critical_errors"
+[routes.filter]
+type = "field_equals"
+field = "level"
+value = "error"
+[routes.sink]
+type = "stdout"
+
+[[routes]]
+name = "all_other_logs"
+[routes.filter]
+type = "match_all"
+[routes.sink]
+type = "local_file"
+path = "fallback.log"

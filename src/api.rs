@@ -77,7 +77,7 @@ async fn ingest_handler(
                 Sink::Stdout => {
                     info!("Routing to stdout: {:?}", payload);
                 }
-Sink::LocalFile { path } => {
+                Sink::LocalFile { path } => {
                     info!("Routing to file ({}): {:?}", path, payload);
                 }
                 Sink::HttpWebhook { url, bearer_token } => {
@@ -156,27 +156,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
 
-    #[test]
-    fn test_filter_matches() {
-        let payload = LogPayload {
-            app: "auth".into(),
-            level: "info".into(),
-            message: "msg".into(),
-            extra: std::collections::HashMap::new(),
-        };
-
-        let filter_all = Filter::MatchAll;
-        assert!(filter_all.matches(&payload));
-
-        let filter_app = Filter::FieldEquals { field: "app".into(), value: "auth".into() };
-        assert!(filter_app.matches(&payload));
-
-        let filter_level = Filter::FieldEquals { field: "level".into(), value: "error".into() };
-        assert!(!filter_level.matches(&payload));
-    }
-}
-
-    #[tokio::test]
     #[tokio::test]
     async fn test_ingest_missing_fields() {
         let app = app_router(test_config());
@@ -200,5 +179,24 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn test_filter_matches() {
+        let payload = LogPayload {
+            app: "auth".into(),
+            level: "info".into(),
+            message: "msg".into(),
+            extra: std::collections::HashMap::new(),
+        };
+
+        let filter_all = Filter::MatchAll;
+        assert!(filter_all.matches(&payload));
+
+        let filter_app = Filter::FieldEquals { field: "app".into(), value: "auth".into() };
+        assert!(filter_app.matches(&payload));
+
+        let filter_level = Filter::FieldEquals { field: "level".into(), value: "error".into() };
+        assert!(!filter_level.matches(&payload));
     }
 }
