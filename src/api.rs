@@ -33,12 +33,15 @@ use crate::rate_limiter::RateLimiter;
 
 /// Key: the webhook URL — sender side of the bounded channel for that worker.
 pub type WebhookChannels = HashMap<String, mpsc::Sender<LogPayload>>;
+/// Key: the s3 bucket name — sender side of the bounded channel for that worker.
+pub type S3Channels = HashMap<String, mpsc::Sender<LogPayload>>;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<std::sync::RwLock<Arc<AppConfig>>>,
     pub metrics: Arc<AppMetrics>,
     pub webhook_channels: Arc<std::sync::RwLock<WebhookChannels>>,
+    pub s3_channels: Arc<std::sync::RwLock<S3Channels>>,
     pub rate_limiter: Arc<RateLimiter>,
 }
 
@@ -46,13 +49,14 @@ pub fn app_router(
     config: Arc<std::sync::RwLock<Arc<AppConfig>>>,
     metrics: Arc<AppMetrics>,
     webhook_channels: Arc<std::sync::RwLock<WebhookChannels>>,
+    s3_channels: Arc<std::sync::RwLock<S3Channels>>,
     rate_limiter: Arc<RateLimiter>,
 ) -> Router {
     Router::new()
         .route("/ingest", post(ingest_handler))
         .route("/health", get(health_handler))
         .route("/metrics", get(metrics_handler))
-        .with_state(AppState { config, metrics, webhook_channels, rate_limiter })
+        .with_state(AppState { config, metrics, webhook_channels, s3_channels, rate_limiter })
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> String {
@@ -176,6 +180,21 @@ async fn ingest_handler(
                             error!("No worker found for webhook URL: {}", url);
                         }
                     }
+                    Sink::S3 { bucket, prefix, .. } => {
+                        let key = format!("s3://{}/{}", bucket, prefix);
+                        let tx_opt = {
+                            let channels = state.s3_channels.read().unwrap();
+                            channels.get(&key).cloned()
+                        };
+                        if let Some(tx) = tx_opt {
+                            if let Err(e) = tx.try_send(payload.clone()) {
+                                error!("S3 queue full for {}, dropping log: {}", key, e);
+                                state.metrics.logs_dropped_total.fetch_add(1, Ordering::Relaxed);
+                            }
+                        } else {
+                            error!("No worker found for S3 key: {}", key);
+                        }
+                    }
                 }
             }
         }
@@ -219,6 +238,7 @@ mod tests {
         app_router(
             Arc::new(std::sync::RwLock::new(test_config())),
             Arc::new(AppMetrics::new()),
+            Arc::new(std::sync::RwLock::new(HashMap::new())),
             Arc::new(std::sync::RwLock::new(HashMap::new())),
             Arc::new(RateLimiter::new(100.0, 10.0)),
         )
@@ -317,7 +337,8 @@ mod tests {
     async fn test_rate_limiting_enforced() {
         let config = Arc::new(std::sync::RwLock::new(test_config()));
         let limiter = Arc::new(RateLimiter::new(1.0, 0.0));
-        let app = app_router(config, Arc::new(AppMetrics::new()), Arc::new(std::sync::RwLock::new(HashMap::new())), limiter);
+        let app = app_router(config, Arc::new(AppMetrics::new()), Arc::new(std::sync::RwLock::new(HashMap::new())),
+            Arc::new(std::sync::RwLock::new(HashMap::new())), limiter);
 
         let req_body = serde_json::json!({
             "app": "auth-service",

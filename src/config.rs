@@ -103,6 +103,8 @@ pub enum Sink {
     Stdout,
     #[serde(rename = "http_webhook")]
     HttpWebhook { url: String, bearer_token: Option<String>, compression: Option<Compression> },
+    #[serde(rename = "s3")]
+    S3 { bucket: String, prefix: String, region: String },
 }
 
 impl AppConfig {
