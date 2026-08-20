@@ -10,6 +10,10 @@ pub enum RateLimiter {
 }
 
 impl RateLimiter {
+    pub fn new(capacity: f64, rate: f64) -> Self {
+        Self::InMemory(InMemoryRateLimiter::new(capacity, rate))
+    }
+
     pub async fn acquire(&self, ip: IpAddr) -> bool {
         match self {
             RateLimiter::InMemory(limiter) => limiter.acquire(ip),

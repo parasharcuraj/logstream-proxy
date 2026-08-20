@@ -1,5 +1,6 @@
 use crate::api::LogPayload;
 use crate::config::Compression;
+use anyhow::{Context, Result as AnyResult};
 use tokio::sync::mpsc;
 use tokio::time::{interval, Duration, Instant};
 use tracing::{error, info, warn};
@@ -12,7 +13,13 @@ use flate2::Compression as FlateCompression;
 
 #[async_trait::async_trait]
 pub trait WebhookSender: Send + Sync {
-    async fn send(&self, url: &str, token: Option<&str>, compression: Option<Compression>, batch: &[LogPayload]) -> Result<(), reqwest::Error>;
+    async fn send(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        compression: Option<Compression>,
+        batch: &[LogPayload],
+    ) -> AnyResult<()>;
 }
 
 pub struct ReqwestSender {
@@ -27,31 +34,51 @@ impl ReqwestSender {
 
 #[async_trait::async_trait]
 impl WebhookSender for ReqwestSender {
-    async fn send(&self, url: &str, token: Option<&str>, compression: Option<Compression>, batch: &[LogPayload]) -> Result<(), reqwest::Error> {
-        let serialized = serde_json::to_string(batch).unwrap();
+    async fn send(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        compression: Option<Compression>,
+        batch: &[LogPayload],
+    ) -> AnyResult<()> {
+        let serialized = serde_json::to_string(batch).context("failed to serialize webhook batch to JSON")?;
         
         let mut req = self.client.post(url);
         if let Some(t) = token {
             req = req.bearer_auth(t);
         }
 
-        match compression {
+        let body: Vec<u8> = match compression {
             Some(Compression::Gzip) => {
                 let mut encoder = GzEncoder::new(Vec::new(), FlateCompression::default());
-                encoder.write_all(serialized.as_bytes()).unwrap();
-                let compressed = encoder.finish().unwrap();
-                req = req.header("Content-Encoding", "gzip").header("Content-Type", "application/json").body(compressed);
+                encoder
+                    .write_all(serialized.as_bytes())
+                    .context("failed to gzip-compress webhook batch")?;
+                encoder.finish().context("failed to finalize gzip compression")?
+            }
+            Some(Compression::Zstd) => zstd::encode_all(serialized.as_bytes(), 0).context("failed to zstd-compress webhook batch")?,
+            None => serialized.into_bytes(),
+        };
+
+        match compression {
+            Some(Compression::Gzip) => {
+                req = req
+                    .header("Content-Encoding", "gzip")
+                    .header("Content-Type", "application/json")
+                    .body(body);
             }
             Some(Compression::Zstd) => {
-                let compressed = zstd::encode_all(serialized.as_bytes(), 0).unwrap();
-                req = req.header("Content-Encoding", "zstd").header("Content-Type", "application/json").body(compressed);
+                req = req
+                    .header("Content-Encoding", "zstd")
+                    .header("Content-Type", "application/json")
+                    .body(body);
             }
             None => {
-                req = req.header("Content-Type", "application/json").body(serialized);
+                req = req.header("Content-Type", "application/json").body(body);
             }
         }
         
-        let resp = req.send().await?;
+        let resp = req.send().await.context("failed to send webhook batch")?;
         resp.error_for_status().map(|_| ())
     }
 }
@@ -198,9 +225,15 @@ mod tests {
 
     #[async_trait::async_trait]
     impl WebhookSender for MockFailingSender {
-        async fn send(&self, _url: &str, _token: Option<&str>, _compression: Option<Compression>, _batch: &[LogPayload]) -> Result<(), reqwest::Error> {
+        async fn send(
+            &self,
+            _url: &str,
+            _token: Option<&str>,
+            _compression: Option<Compression>,
+            _batch: &[LogPayload],
+        ) -> AnyResult<()> {
             self.attempts.fetch_add(1, Ordering::SeqCst);
-            Err(reqwest::Client::new().get("http://[:::1]").build().unwrap_err())
+            Err(anyhow::anyhow!("simulated webhook failure"))
         }
     }
 

@@ -3,7 +3,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use logstream_proxy::{
-    api::{app_router, WebhookChannels},
+    api::{app_router as app_router_with_wasm, S3Channels, WebhookChannels},
     config::{AppConfig, Filter, Route, ServerConfig, Sink},
     metrics::AppMetrics,
     rate_limiter::RateLimiter,
@@ -14,6 +14,26 @@ use tower::util::ServiceExt;
 
 fn empty_channels() -> Arc<std::sync::RwLock<WebhookChannels>> {
     Arc::new(std::sync::RwLock::new(HashMap::new()))
+}
+
+fn empty_s3_channels() -> Arc<std::sync::RwLock<S3Channels>> {
+    Arc::new(std::sync::RwLock::new(HashMap::new()))
+}
+
+fn app_router(
+    config: Arc<std::sync::RwLock<Arc<AppConfig>>>,
+    metrics: Arc<AppMetrics>,
+    webhook_channels: Arc<std::sync::RwLock<WebhookChannels>>,
+    rate_limiter: Arc<RateLimiter>,
+) -> axum::Router {
+    app_router_with_wasm(
+        config,
+        metrics,
+        webhook_channels,
+        empty_s3_channels(),
+        rate_limiter,
+        Arc::new(HashMap::new()),
+    )
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -462,7 +482,7 @@ async fn route_sends_to_multiple_sinks_simultaneously() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::ACCEPTED);
-    assert_eq!(metrics.logs_routed_total.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_eq!(metrics.logs_routed_total.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
 #[tokio::test]

@@ -158,3 +158,105 @@ impl S3Worker {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use tempfile::NamedTempFile;
+
+    struct MockUploader {
+        received: Arc<Mutex<Vec<(String, String, Vec<u8>)>>,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl S3Uploader for MockUploader {
+        async fn upload(&self, bucket: &str, key: &str, body: Vec<u8>) -> Result<(), anyhow::Error> {
+            if self.fail {
+                return Err(anyhow::anyhow!("simulated S3 failure"));
+            }
+            self.received
+                .lock()
+                .unwrap()
+                .push((bucket.to_string(), key.to_string(), body));
+            Ok(())
+        }
+    }
+
+    fn make_payload(message: &str) -> LogPayload {
+        LogPayload {
+            app: "test-app".to_string(),
+            level: "info".to_string(),
+            message: message.to_string(),
+            extra: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_uploads_batch_with_mock_uploader() {
+        let (tx, rx) = mpsc::channel(10);
+        let uploader = Arc::new(MockUploader {
+            received: Arc::new(Mutex::new(Vec::new())),
+            fail: false,
+        });
+        let mut worker = S3Worker {
+            bucket: "logs-bucket".to_string(),
+            prefix: "events".to_string(),
+            region: "us-east-1".to_string(),
+            receiver: rx,
+            batch_size: 2,
+            flush_interval: Duration::from_secs(60),
+            dlq_path: "dlq.jsonl".to_string(),
+            uploader: uploader.clone(),
+        };
+
+        tokio::spawn(async move { worker.run().await });
+
+        tx.send(make_payload("hello")).await.unwrap();
+        tx.send(make_payload("world")).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let observed = uploader.received.lock().unwrap();
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].0, "logs-bucket");
+        assert!(observed[0].2.starts_with(b"{\"app\":\"test-app\""));
+    }
+
+    #[tokio::test]
+    async fn worker_writes_to_dlq_when_upload_fails() {
+        let (tx, rx) = mpsc::channel(10);
+        let dlq_file = NamedTempFile::new().unwrap();
+        let uploader = Arc::new(MockUploader {
+            received: Arc::new(Mutex::new(Vec::new())),
+            fail: true,
+        });
+        let worker = S3Worker {
+            bucket: "logs-bucket".to_string(),
+            prefix: "events".to_string(),
+            region: "us-east-1".to_string(),
+            receiver: rx,
+            batch_size: 1,
+            flush_interval: Duration::from_secs(60),
+            dlq_path: dlq_file.path().to_str().unwrap().to_string(),
+            uploader: uploader.clone(),
+        };
+
+        tokio::spawn(async move { worker.run().await });
+        tx.send(make_payload("failed")).await.unwrap();
+
+        let mut content = String::new();
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Ok(c) = std::fs::read_to_string(dlq_file.path()) {
+                content = c;
+                if content.contains("failed") {
+                    break;
+                }
+            }
+        }
+
+        assert!(content.contains("failed"));
+    }
+}

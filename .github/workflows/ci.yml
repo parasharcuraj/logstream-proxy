@@ -29,11 +29,20 @@ jobs:
     - name: Clippy
       run: cargo clippy -- -D warnings
 
-    - name: Test & Coverage
+    - name: Test
+      run: cargo test --all-targets
+
+    - name: Coverage
       run: |
-        cargo test
         cargo install cargo-tarpaulin --quiet
         cargo tarpaulin --fail-under 60 --out Lcov
+
+    - name: Upload coverage report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: lcov
+        path: lcov.info
 
     - name: Build
       run: cargo build --release --verbose

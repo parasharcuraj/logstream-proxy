@@ -24,11 +24,17 @@ struct MockSender {
 
 #[async_trait::async_trait]
 impl WebhookSender for MockSender {
-    async fn send(&self, _url: &str, _token: Option<&str>, _compression: Option<logstream_proxy::config::Compression>, batch: &[LogPayload]) -> Result<(), reqwest::Error> {
+    async fn send(
+        &self,
+        _url: &str,
+        _token: Option<&str>,
+        _compression: Option<logstream_proxy::config::Compression>,
+        batch: &[LogPayload],
+    ) -> Result<(), anyhow::Error> {
         if self.fail {
-            return Err(reqwest::Client::new().get("http://[:::1]").build().unwrap_err());
+            return Err(anyhow::anyhow!("simulated webhook failure"));
         }
-        let serialized = serde_json::to_string(batch).unwrap();
+        let serialized = serde_json::to_string(batch).map_err(anyhow::Error::from)?;
         let _ = self.received.lock().unwrap().try_send(serialized);
         Ok(())
     }

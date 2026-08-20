@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Added schema-based validation to the `/ingest` boundary.
 - Refactored `WebhookWorker` to use a trait-based HTTP client abstraction (`WebhookSender`) and mocked it in tests.
+- Implemented `local_file` sink persistence in `/ingest` so matches are durably appended to disk.
+- Fixed router construction path in integration tests and added a lightweight router wrapper for `tests`.
+- Removed stubbed config-file watcher behavior and finalized a deterministic startup/shutdown lifecycle.
+- Fixed service bootstrap to keep wasm-transform caching and rate limiter initialization separate and testable.
+- Added mock-based `main`-level DLQ replay path coverage and corrected DLQ replay fixture handling.
+- Added API docs and WASM transform contract details to the README.
 
 ## [0.1.0] - 2026-08-19
 ### Added

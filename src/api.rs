@@ -1,10 +1,11 @@
 use axum::{
-    extract::{Json, State},
+    extract::{Json, State, ConnectInfo},
     http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
     Router,
 };
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,7 +15,10 @@ use crate::metrics::AppMetrics;
 use tracing::{info, warn, error};
 use regex::Regex;
 use std::sync::atomic::Ordering;
+use std::path::Path;
 use tokio::sync::mpsc;
+use tokio::fs::OpenOptions;
+use tokio::io::AsyncWriteExt;
 use validator::Validate;
 
 #[derive(Debug, Deserialize, Serialize, Clone, Validate)]
@@ -23,6 +27,7 @@ pub struct LogPayload {
     pub app: String,
     #[validate(length(min = 1, message = "level field cannot be empty"))]
     pub level: String,
+    #[validate(length(min = 1, message = "message field cannot be empty"))]
     pub message: String,
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,
@@ -67,44 +72,44 @@ async fn health_handler() -> &'static str {
 }
 
 impl Filter {
+    fn field_value(payload: &LogPayload, field: &str) -> Option<&str> {
+        match field {
+            "app" => Some(&payload.app),
+            "level" => Some(&payload.level),
+            "message" => Some(&payload.message),
+            _ => payload.extra.get(field).and_then(|v| v.as_str()),
+        }
+    }
+
     pub fn matches(&self, payload: &LogPayload) -> bool {
         match self {
             Filter::MatchAll => true,
             Filter::FieldEquals { field, value } => {
-                if field == "app" {
-                    &payload.app == value
-                } else if field == "level" {
-                    &payload.level == value
-                } else if field == "message" {
-                    &payload.message == value
-                } else {
-                    payload.extra.get(field).and_then(|v| v.as_str()) == Some(value)
-                }
+                Self::field_value(payload, field) == Some(value.as_str())
             }
             Filter::FieldContains { field, substring } => {
-                if field == "app" {
-                    payload.app.contains(substring)
-                } else if field == "level" {
-                    payload.level.contains(substring)
-                } else if field == "message" {
-                    payload.message.contains(substring)
-                } else {
-                    payload.extra.get(field).and_then(|v| v.as_str()).map_or(false, |s| s.contains(substring))
+                match Self::field_value(payload, field) {
+                    Some(value) => value.contains(substring),
+                    None => {
+                        warn!("Field '{}' not found for filter match", field);
+                        false
+                    }
                 }
             }
             Filter::RegexMatch { field, pattern } => {
                 let re = match Regex::new(pattern) {
                     Ok(r) => r,
-                    Err(_) => return false,
+                    Err(e) => {
+                        warn!("Invalid regex '{}' for field '{}': {}", pattern, field, e);
+                        return false;
+                    }
                 };
-                if field == "app" {
-                    re.is_match(&payload.app)
-                } else if field == "level" {
-                    re.is_match(&payload.level)
-                } else if field == "message" {
-                    re.is_match(&payload.message)
-                } else {
-                    payload.extra.get(field).and_then(|v| v.as_str()).map_or(false, |s| re.is_match(s))
+                match Self::field_value(payload, field) {
+                    Some(value) => re.is_match(value),
+                    None => {
+                        warn!("Field '{}' not found for filter match", field);
+                        false
+                    }
                 }
             }
             Filter::And { filters } => {
@@ -117,9 +122,8 @@ impl Filter {
                 !filter.matches(payload)
             }
             Filter::Sample { percentage } => {
-                use rand::Rng;
-                let mut rng = rand::rng();
-                rng.random_range(0..100) < *percentage
+                let r: u8 = rand::random();
+                (r % 100) < *percentage
             }
         }
     }
@@ -128,11 +132,11 @@ impl Filter {
 #[axum::debug_handler]
 async fn ingest_handler(
     State(state): State<AppState>,
-    maybe_ip: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     headers: axum::http::HeaderMap,
     Json(mut payload): Json<LogPayload>,
 ) -> impl IntoResponse {
-    let ip = maybe_ip.map(|i| i.0.ip()).unwrap_or_else(|| "127.0.0.1".parse().unwrap());
+    let ip = addr.ip();
 
     if !state.rate_limiter.acquire(ip).await {
         warn!("Rate limit exceeded for IP: {}", ip);
@@ -201,22 +205,32 @@ async fn ingest_handler(
                 routed = true;
                 match sink {
                     Sink::Stdout => {
-                        let json = serde_json::to_string(&final_payload).unwrap();
-                        println!("{}", json);
+                        match serde_json::to_string(&final_payload) {
+                            Ok(json) => println!("{}", json),
+                            Err(e) => error!("Failed to serialize log for stdout sink: {}", e),
+                        }
                     }
-                    Sink::LocalFile { path: _ } => {
-                        // For a real production app, you'd send this to a dedicated file writer worker
+                    Sink::LocalFile { path } => {
+                        if let Err(e) = write_local_file(path, &final_payload).await {
+                            error!("Failed to write local_file sink {}: {}", path, e);
+                        }
                     }
                     Sink::HttpWebhook { url, .. } => {
-                        let channels = state.webhook_channels.read().unwrap();
-                        if let Some(tx) = channels.get(url) {
+                        let tx = {
+                            let channels = state.webhook_channels.read().unwrap();
+                            channels.get(url).cloned()
+                        };
+                        if let Some(tx) = tx {
                             let _ = tx.send(final_payload.clone()).await;
                         }
                     }
-                    Sink::S3 { bucket, prefix, region } => {
+                    Sink::S3 { bucket, prefix, region: _ } => {
                         let key = format!("s3://{}/{}", bucket, prefix);
-                        let channels = state.s3_channels.read().unwrap();
-                        if let Some(tx) = channels.get(&key) {
+                        let tx = {
+                            let channels = state.s3_channels.read().unwrap();
+                            channels.get(&key).cloned()
+                        };
+                        if let Some(tx) = tx {
                             let _ = tx.send(final_payload.clone()).await;
                         }
                     }
@@ -231,5 +245,26 @@ async fn ingest_handler(
         state.metrics.logs_dropped_total.fetch_add(1, Ordering::Relaxed);
     }
 
-    (StatusCode::OK, "Ingested\n").into_response()
+    (StatusCode::ACCEPTED, "Ingested\n").into_response()
+}
+
+async fn write_local_file(path: &str, payload: &LogPayload) -> Result<()> {
+    if let Some(parent) = Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+    }
+
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .await?;
+
+    let mut output = serde_json::to_string(payload)?;
+    output.push('\n');
+    file.write_all(output.as_bytes()).await?;
+    file.flush().await?;
+
+    Ok(())
 }

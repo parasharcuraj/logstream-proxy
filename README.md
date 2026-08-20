@@ -28,6 +28,11 @@ cargo build --release
 cargo test
 ```
 
+### Coverage
+```bash
+cargo tarpaulin --out Lcov --fail-under 60
+```
+
 ### Run
 ```bash
 cargo run -- --config ./config.example.toml
@@ -80,6 +85,51 @@ LogStream Proxy processes incoming logs in a straight-line pipeline for high thr
 2. **Filter & Route (`src/api.rs` & `src/config.rs`)**: Evaluates logs against configured rules (e.g. regex, substring) to determine zero or more matching sinks.
 3. **Mask (`src/masking.rs`)**: Applies PII masking rules (e.g. redacting passwords or credit cards) securely before any data leaves the process.
 4. **Dispatch (`src/batch.rs`)**: For HTTP webhook sinks, logs are sent via bounded channels to background workers which batch them up, emitting via a trait-based `WebhookSender` with exponential backoff retries and DLQ (Dead Letter Queue) on failure.
+
+`local_file` sinks are written directly in the request pipeline for immediate persistence.
+
+`/ingest` currently returns `202 Accepted` to indicate that the payload passed validation and was queued/routed for processing.
+
+### API Reference
+
+- `POST /ingest`
+  - Request body:
+    - `app` (string, required, non-empty)
+    - `level` (string, required, non-empty)
+    - `message` (string, required, non-empty)
+    - additional fields are allowed and forwarded via `extra`.
+  - Auth:
+    - If `server.auth_token` is configured: `Authorization: Bearer <token>` required.
+    - If `server.api_keys` is configured: token must map to tenant id in the key map.
+  - Response:
+    - `202 Accepted` — payload validated and queued/routed.
+    - `400 Bad Request` — schema validation failed (`error` + `details` JSON body).
+    - `401 Unauthorized` — missing/invalid auth.
+    - `429 Too Many Requests` — rate limiter denied.
+- `GET /health`
+  - Response: `200 OK` with plain text `"OK\n"`.
+- `GET /metrics`
+  - Response: Prometheus exposition metrics.
+
+### DLQ Replay
+
+Replaying dead-letter logs uses the local replay command:
+
+```bash
+cargo run -- --config config.toml replay --dlq ./dlq.jsonl
+```
+
+The replay path reads each JSON line in the DLQ file and POSTs it back to `/ingest` with the configured auth token.
+
+### WASM Transform Contract
+
+If a route defines `wasm_transform`, the module must expose:
+- `transform(input_ptr: i32, input_len: i32) -> i32`
+- exported linear memory named `memory`
+
+`input_ptr/input_len` points to UTF-8 JSON input in WASM memory.
+The function must write transformed JSON to memory and return a pointer to the output buffer.
+The value immediately before `output_ptr` must be a 32-bit little-endian length.
 
 ### Coverage
 

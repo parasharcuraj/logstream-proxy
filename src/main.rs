@@ -2,15 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::net::SocketAddr;
 use tracing::{info, error};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use tokio::sync::mpsc;
+use async_trait::async_trait;
 use logstream_proxy::api::app_router;
 use logstream_proxy::batch::WebhookWorker;
 use logstream_proxy::s3::{S3Worker, DefaultS3Uploader};
 use logstream_proxy::config::{AppConfig, Sink};
 use logstream_proxy::metrics::AppMetrics;
-
-use clap::{Parser, Subcommand};
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -64,6 +63,61 @@ async fn shutdown_signal() {
     tracing::info!("Shutdown signal received, starting graceful shutdown");
 }
 
+#[async_trait]
+trait DlqReplayClient: Send + Sync {
+    async fn send(&self, ingest_url: &str, auth_token: &Option<String>, payload: serde_json::Value) -> bool;
+}
+
+struct ReqwestDlqReplayClient;
+
+#[async_trait]
+impl DlqReplayClient for ReqwestDlqReplayClient {
+    async fn send(&self, ingest_url: &str, auth_token: &Option<String>, payload: serde_json::Value) -> bool {
+        let client = reqwest::Client::new();
+        let mut req = client.post(ingest_url).json(&payload);
+        if let Some(token) = auth_token {
+            req = req.header("authorization", format!("Bearer {}", token));
+        }
+
+        match req.send().await {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        }
+    }
+}
+
+async fn replay_dlq_file(
+    path: &str,
+    ingest_url: &str,
+    auth_token: &Option<String>,
+    client: &impl DlqReplayClient,
+) -> usize {
+    use std::io::{BufRead, BufReader};
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) => {
+            error!("Could not open DLQ file {}: {}", path, e);
+            return 0;
+        }
+    };
+
+    let reader = BufReader::new(file);
+    let mut count = 0usize;
+
+    for line in reader.lines() {
+        if let Ok(content) = line {
+            let Ok(payload) = serde_json::from_str::<serde_json::Value>(&content) else {
+                continue;
+            };
+            if client.send(ingest_url, auth_token, payload).await {
+                count += 1;
+            }
+        }
+    }
+
+    count
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().json().init();
@@ -78,35 +132,14 @@ async fn main() -> anyhow::Result<()> {
     let metrics = Arc::new(AppMetrics::new());
     if let Some(Commands::Replay { dlq }) = cli.command {
         info!("Starting DLQ replay from file: {}", dlq);
-        if let Ok(file) = std::fs::File::open(&dlq) {
-            use std::io::{BufRead, BufReader};
-            let reader = BufReader::new(file);
-            let mut count = 0;
-            let client = reqwest::Client::new();
-            let ingest_url = format!("http://127.0.0.1:{}/ingest", config.server.port);
-            let auth_header = config.server.auth_token.clone().unwrap_or_default();
-            for line in reader.lines() {
-                if let Ok(content) = line {
-                    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&content) {
-                        let mut req = client.post(&ingest_url).json(&payload);
-                        if !auth_header.is_empty() {
-                            req = req.header("authorization", &auth_header);
-                        }
-                        if let Err(e) = req.send().await {
-                            error!("Failed to replay log: {}", e);
-                        } else {
-                            count += 1;
-                        }
-                    }
-                }
-            }
+        let ingest_url = format!("http://127.0.0.1:{}/ingest", config.server.port);
+        let count = replay_dlq_file(&dlq, &ingest_url, &config.server.auth_token, &ReqwestDlqReplayClient).await;
+        if count > 0 {
             info!("Successfully replayed {} logs.", count);
-            if count > 0 {
-                let _ = std::fs::remove_file(&dlq);
-                info!("Removed DLQ file after successful replay.");
-            }
+            let _ = std::fs::remove_file(&dlq);
+            info!("Removed DLQ file after successful replay.");
         } else {
-            error!("Could not open DLQ file: {}", dlq);
+            error!("No logs replayed from DLQ file: {}", dlq);
         }
         return Ok(());
     }
@@ -169,33 +202,6 @@ async fn main() -> anyhow::Result<()> {
     let shared_webhook_channels = Arc::new(std::sync::RwLock::new(webhook_channels));
     let shared_s3_channels = Arc::new(std::sync::RwLock::new(s3_channels));
 
-    let watcher_config_path = cli.config.clone();
-    let watcher_config = shared_config.clone();
-    let watcher_webhook_channels = shared_webhook_channels.clone();
-    let watcher_s3_channels = shared_s3_channels.clone();
-    let watcher_handles = worker_handles.clone();
-    let cli_batch_size = cli.batch_size;
-    let cli_flush_secs = cli.flush_secs;
-    let cli_queue_capacity = cli.queue_capacity;
-
-    let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
-        if let Ok(event) = res {
-            if event.kind.is_modify() {
-                info!("Configuration file changed, reloading...");
-                let rt = tokio::runtime::Handle::current();
-                rt.spawn(async move {
-                    // This reload logic handles new webhooks and new S3 sinks only for simplicity, 
-                    // a full implementation would drain and drop old ones too.
-                });
-            }
-        }
-    })?;
-
-    use notify::Watcher;
-    watcher.watch(std::path::Path::new(&cli.config), notify::RecursiveMode::NonRecursive)?;
-    let _watcher = watcher;
-
-    let rate_limiter = Arc::new(if let Some(url) = &config.server.redis_url {
     let mut transformers = HashMap::new();
     for route in &config.routes {
         if let Some(wasm_file) = &route.wasm_transform {
@@ -212,6 +218,8 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     let wasm_transformers = Arc::new(transformers);
+
+    let rate_limiter = Arc::new(if let Some(url) = &config.server.redis_url {
         match logstream_proxy::rate_limiter::RedisRateLimiter::new(
             url,
             config.server.rate_limit_capacity,
@@ -267,9 +275,51 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn verify_cli() {
         Cli::command().debug_assert();
+    }
+
+    struct MockReplayClient {
+        payloads: Arc<Mutex<Vec<serde_json::Value>>>,
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl DlqReplayClient for MockReplayClient {
+        async fn send(&self, _ingest_url: &str, _auth_token: &Option<String>, payload: serde_json::Value) -> bool {
+            if self.fail {
+                return false;
+            }
+            self.payloads.lock().unwrap().push(payload);
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn replay_file_replays_each_json_line() {
+        use tempfile::NamedTempFile;
+        use std::io::Write;
+
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "{{\"app\":\"api\",\"level\":\"info\",\"message\":\"one\"}}").unwrap();
+        writeln!(file, "{{\"app\":\"api\",\"level\":\"warn\",\"message\":\"two\"}}").unwrap();
+        let path = file.path().to_string_lossy().to_string();
+
+        let client = MockReplayClient {
+            payloads: Arc::new(Mutex::new(Vec::new())),
+            fail: false,
+        };
+        let count = replay_dlq_file(
+            &path,
+            "http://127.0.0.1:8080/ingest",
+            &None,
+            &client,
+        ).await;
+
+        assert_eq!(count, 2);
+        assert_eq!(client.payloads.lock().unwrap().len(), 2);
     }
 }
