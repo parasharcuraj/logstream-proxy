@@ -1,0 +1,17 @@
+{
+  "name": "logstream-proxy",
+  "image": "mcr.microsoft.com/devcontainers/rust:1-1-bullseye",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "rust-analyzer.checkOnSave.command": "clippy"
+      },
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml"
+      ]
+    }
+  },
+  "postCreateCommand": "cargo fetch",
+  "remoteUser": "vscode"
+}

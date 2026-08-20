@@ -24,14 +24,26 @@ cargo build --release
 ```
 
 ### Test
+The default test suite uses mocks and does not require AWS, Redis, or a live WASM runtime.
+
 ```bash
-cargo test
+cargo test --all-targets
+cargo test --all-targets --all-features
 ```
 
 ### Coverage
 ```bash
-cargo tarpaulin --out Lcov --fail-under 60
+cargo tarpaulin --out Lcov --fail-under 60 --all-features --exclude-files src/main.rs --exclude-files src/wasm.rs
 ```
+
+### One-command targets
+```bash
+make build
+make test
+make coverage
+```
+
+You can also open the repository in a devcontainer. It uses the same Rust toolchain and is meant to make the build/test flow reproducible from a clean checkout.
 
 ### Run
 ```bash
@@ -136,7 +148,7 @@ The value immediately before `output_ptr` must be a 32-bit little-endian length.
 This project uses `cargo-tarpaulin` to enforce a minimum line coverage of 60%. Coverage is enforced on every CI run.
 To run coverage locally:
 ```bash
-cargo tarpaulin --out Lcov --fail-under 60
+cargo tarpaulin --out Lcov --fail-under 60 --all-features --exclude-files src/main.rs --exclude-files src/wasm.rs
 ```
 
 ### Optional runtime features
