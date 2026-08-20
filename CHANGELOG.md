@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added API docs and WASM transform contract details to the README.
 - Added explicit CI runs for `--all-features` tests and all-features tarpaulin to validate optional paths.
 - Fixed optional Redis build path in `RateLimiter` by properly gating Redis-specific type definitions under `feature = "redis"`.
+- Expanded `main.rs` DLQ replay coverage with invalid JSON and failed-send branches without external socket usage.
 
 ## [0.1.0] - 2026-08-19
 ### Added

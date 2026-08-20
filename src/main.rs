@@ -307,4 +307,54 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(client.payloads.lock().unwrap().len(), 2);
     }
+
+    #[tokio::test]
+    async fn replay_file_ignores_invalid_lines_and_counts_only_successful_sends() {
+        use tempfile::NamedTempFile;
+        use std::io::Write;
+
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "{{\"app\":\"api\",\"level\":\"info\",\"message\":\"one\"}}").unwrap();
+        writeln!(file, "not-json-line").unwrap();
+        writeln!(file, "{{\"app\":\"api\",\"level\":\"warn\",\"message\":\"two\"}}").unwrap();
+        let path = file.path().to_string_lossy().to_string();
+
+        let client = MockReplayClient {
+            payloads: Arc::new(Mutex::new(Vec::new())),
+            fail: false,
+        };
+        let count = replay_dlq_file(
+            &path,
+            "http://127.0.0.1:8080/ingest",
+            &Some("auth-token".into()),
+            &client,
+        ).await;
+
+        assert_eq!(count, 2);
+        assert_eq!(client.payloads.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn replay_file_returns_zero_when_send_fails() {
+        use tempfile::NamedTempFile;
+        use std::io::Write;
+
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "{{\"app\":\"api\",\"level\":\"error\",\"message\":\"one\"}}").unwrap();
+        let path = file.path().to_string_lossy().to_string();
+
+        let client = MockReplayClient {
+            payloads: Arc::new(Mutex::new(Vec::new())),
+            fail: true,
+        };
+        let count = replay_dlq_file(
+            &path,
+            "http://127.0.0.1:8080/ingest",
+            &None,
+            &client,
+        ).await;
+
+        assert_eq!(count, 0);
+        assert_eq!(client.payloads.lock().unwrap().len(), 0);
+    }
 }
