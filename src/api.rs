@@ -1,24 +1,24 @@
-use axum::{
-    extract::{Json, State, ConnectInfo},
-    http::StatusCode,
-    response::IntoResponse,
-    routing::{get, post},
-    Router,
-};
-use anyhow::Result;
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Arc;
 use crate::config::{AppConfig, Filter, Sink};
 use crate::masking::apply_masks;
 use crate::metrics::AppMetrics;
-use tracing::{info, warn, error};
+use anyhow::Result;
+use axum::{
+    Router,
+    extract::{ConnectInfo, Json, State},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, post},
+};
 use regex::Regex;
-use std::sync::atomic::Ordering;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
-use tokio::sync::mpsc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+use tracing::{error, info, warn};
 use validator::Validate;
 
 #[derive(Debug, Deserialize, Serialize, Clone, Validate)]
@@ -60,7 +60,14 @@ pub fn app_router(
         .route("/ingest", post(ingest_handler))
         .route("/health", get(health_handler))
         .route("/metrics", get(metrics_handler))
-        .with_state(AppState { config, metrics, webhook_channels, s3_channels, rate_limiter, wasm_transformers })
+        .with_state(AppState {
+            config,
+            metrics,
+            webhook_channels,
+            s3_channels,
+            rate_limiter,
+            wasm_transformers,
+        })
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> String {
@@ -87,15 +94,13 @@ impl Filter {
             Filter::FieldEquals { field, value } => {
                 Self::field_value(payload, field) == Some(value.as_str())
             }
-            Filter::FieldContains { field, substring } => {
-                match Self::field_value(payload, field) {
-                    Some(value) => value.contains(substring),
-                    None => {
-                        warn!("Field '{}' not found for filter match", field);
-                        false
-                    }
+            Filter::FieldContains { field, substring } => match Self::field_value(payload, field) {
+                Some(value) => value.contains(substring),
+                None => {
+                    warn!("Field '{}' not found for filter match", field);
+                    false
                 }
-            }
+            },
             Filter::RegexMatch { field, pattern } => {
                 let re = match Regex::new(pattern) {
                     Ok(r) => r,
@@ -112,15 +117,9 @@ impl Filter {
                     }
                 }
             }
-            Filter::And { filters } => {
-                filters.iter().all(|f| f.matches(payload))
-            }
-            Filter::Or { filters } => {
-                filters.iter().any(|f| f.matches(payload))
-            }
-            Filter::Not { filter } => {
-                !filter.matches(payload)
-            }
+            Filter::And { filters } => filters.iter().all(|f| f.matches(payload)),
+            Filter::Or { filters } => filters.iter().any(|f| f.matches(payload)),
+            Filter::Not { filter } => !filter.matches(payload),
             Filter::Sample { percentage } => {
                 let r: u8 = rand::random();
                 (r % 100) < *percentage
@@ -148,7 +147,10 @@ async fn ingest_handler(
         Arc::clone(&*lock)
     };
 
-    state.metrics.logs_ingested_total.fetch_add(1, Ordering::Relaxed);
+    state
+        .metrics
+        .logs_ingested_total
+        .fetch_add(1, Ordering::Relaxed);
 
     // Auth check
     if let Some(keys) = &current_config.server.api_keys {
@@ -156,7 +158,10 @@ async fn ingest_handler(
         if let Some(auth_val) = auth_header {
             if let Some(token) = auth_val.strip_prefix("Bearer ") {
                 if let Some(tenant_id) = keys.get(token) {
-                    payload.extra.insert("tenant_id".to_string(), serde_json::Value::String(tenant_id.clone()));
+                    payload.extra.insert(
+                        "tenant_id".to_string(),
+                        serde_json::Value::String(tenant_id.clone()),
+                    );
                 } else {
                     return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
                 }
@@ -188,7 +193,7 @@ async fn ingest_handler(
     for route in &current_config.routes {
         if route.filter.matches(&payload) {
             let mut final_payload = payload.clone();
-            
+
             if let Some(wasm_file) = &route.wasm_transform {
                 if let Some(transformer) = state.wasm_transformers.get(wasm_file) {
                     if let Ok(v) = serde_json::to_value(&final_payload) {
@@ -204,12 +209,10 @@ async fn ingest_handler(
             for sink in &route.sinks {
                 routed = true;
                 match sink {
-                    Sink::Stdout => {
-                        match serde_json::to_string(&final_payload) {
-                            Ok(json) => println!("{}", json),
-                            Err(e) => error!("Failed to serialize log for stdout sink: {}", e),
-                        }
-                    }
+                    Sink::Stdout => match serde_json::to_string(&final_payload) {
+                        Ok(json) => println!("{}", json),
+                        Err(e) => error!("Failed to serialize log for stdout sink: {}", e),
+                    },
                     Sink::LocalFile { path } => {
                         if let Err(e) = write_local_file(path, &final_payload).await {
                             error!("Failed to write local_file sink {}: {}", path, e);
@@ -224,7 +227,11 @@ async fn ingest_handler(
                             let _ = tx.send(final_payload.clone()).await;
                         }
                     }
-                    Sink::S3 { bucket, prefix, region: _ } => {
+                    Sink::S3 {
+                        bucket,
+                        prefix,
+                        region: _,
+                    } => {
                         let key = format!("s3://{}/{}", bucket, prefix);
                         let tx = {
                             let channels = state.s3_channels.read().unwrap();
@@ -240,9 +247,15 @@ async fn ingest_handler(
     }
 
     if routed {
-        state.metrics.logs_routed_total.fetch_add(1, Ordering::Relaxed);
+        state
+            .metrics
+            .logs_routed_total
+            .fetch_add(1, Ordering::Relaxed);
     } else {
-        state.metrics.logs_dropped_total.fetch_add(1, Ordering::Relaxed);
+        state
+            .metrics
+            .logs_dropped_total
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     (StatusCode::ACCEPTED, "Ingested\n").into_response()

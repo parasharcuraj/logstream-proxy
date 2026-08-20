@@ -18,11 +18,7 @@ impl RateLimiter {
         Self::InMemory(InMemoryRateLimiter::new(capacity, rate))
     }
 
-    pub fn new_with_optional_redis(
-        redis_url: Option<&str>,
-        capacity: f64,
-        rate: f64,
-    ) -> Self {
+    pub fn new_with_optional_redis(redis_url: Option<&str>, capacity: f64, rate: f64) -> Self {
         if let Some(url) = redis_url {
             match RedisRateLimiter::new(url, capacity, rate) {
                 Ok(redis_limiter) => return Self::Redis(redis_limiter),
@@ -131,13 +127,16 @@ impl RedisRateLimiter {
 
     #[cfg(not(feature = "redis"))]
     pub fn new(_url: &str, _capacity: f64, _rate: f64) -> Result<Self, anyhow::Error> {
-        Err(anyhow::anyhow!("Redis support is disabled. Enable the `redis` feature."))
+        Err(anyhow::anyhow!(
+            "Redis support is disabled. Enable the `redis` feature."
+        ))
     }
 
     #[cfg(feature = "redis")]
     pub async fn acquire(&self, ip: IpAddr) -> bool {
         if let Ok(mut con) = self.client.get_multiplexed_async_connection().await {
-            let script = redis::Script::new(r#"
+            let script = redis::Script::new(
+                r#"
                 local key = KEYS[1]
                 local capacity = tonumber(ARGV[1])
                 local rate = tonumber(ARGV[2])
@@ -166,9 +165,13 @@ impl RedisRateLimiter {
                     redis.call('EXPIRE', key, math.ceil(capacity / rate) + 1)
                     return 1
                 end
-            "#);
-            
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+            "#,
+            );
+
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64();
             let key = format!("logstream_proxy_rate_limit:{}", ip);
             let result: redis::RedisResult<i32> = script
                 .key(key)
@@ -177,7 +180,7 @@ impl RedisRateLimiter {
                 .arg(now)
                 .invoke_async(&mut con)
                 .await;
-                
+
             return matches!(result, Ok(1));
         }
         // Fallback to allow if redis is down

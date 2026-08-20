@@ -1,15 +1,15 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::net::SocketAddr;
-use tracing::{info, error};
-use clap::{Parser, Subcommand};
-use tokio::sync::mpsc;
 use async_trait::async_trait;
+use clap::{Parser, Subcommand};
 use logstream_proxy::api::app_router;
 use logstream_proxy::batch::WebhookWorker;
-use logstream_proxy::s3::{S3Worker, DefaultS3Uploader};
 use logstream_proxy::config::{AppConfig, Sink};
 use logstream_proxy::metrics::AppMetrics;
+use logstream_proxy::s3::{DefaultS3Uploader, S3Worker};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use tracing::{error, info};
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -65,14 +65,24 @@ async fn shutdown_signal() {
 
 #[async_trait]
 trait DlqReplayClient: Send + Sync {
-    async fn send(&self, ingest_url: &str, auth_token: &Option<String>, payload: serde_json::Value) -> bool;
+    async fn send(
+        &self,
+        ingest_url: &str,
+        auth_token: &Option<String>,
+        payload: serde_json::Value,
+    ) -> bool;
 }
 
 struct ReqwestDlqReplayClient;
 
 #[async_trait]
 impl DlqReplayClient for ReqwestDlqReplayClient {
-    async fn send(&self, ingest_url: &str, auth_token: &Option<String>, payload: serde_json::Value) -> bool {
+    async fn send(
+        &self,
+        ingest_url: &str,
+        auth_token: &Option<String>,
+        payload: serde_json::Value,
+    ) -> bool {
         let client = reqwest::Client::new();
         let mut req = client.post(ingest_url).json(&payload);
         if let Some(token) = auth_token {
@@ -133,7 +143,13 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Commands::Replay { dlq }) = cli.command {
         info!("Starting DLQ replay from file: {}", dlq);
         let ingest_url = format!("http://127.0.0.1:{}/ingest", config.server.port);
-        let count = replay_dlq_file(&dlq, &ingest_url, &config.server.auth_token, &ReqwestDlqReplayClient).await;
+        let count = replay_dlq_file(
+            &dlq,
+            &ingest_url,
+            &config.server.auth_token,
+            &ReqwestDlqReplayClient,
+        )
+        .await;
         if count > 0 {
             info!("Successfully replayed {} logs.", count);
             let _ = std::fs::remove_file(&dlq);
@@ -151,7 +167,11 @@ async fn main() -> anyhow::Result<()> {
     for route in &config.routes {
         for sink in &route.sinks {
             match sink {
-                Sink::HttpWebhook { url, bearer_token, compression } => {
+                Sink::HttpWebhook {
+                    url,
+                    bearer_token,
+                    compression,
+                } => {
                     if webhook_channels.contains_key(url) {
                         continue;
                     }
@@ -170,10 +190,17 @@ async fn main() -> anyhow::Result<()> {
                         circuit_open_until: None,
                     };
                     info!("Spawning batch worker for webhook: {}", url);
-                    worker_handles.lock().unwrap().push(tokio::spawn(worker.run()));
+                    worker_handles
+                        .lock()
+                        .unwrap()
+                        .push(tokio::spawn(worker.run()));
                     webhook_channels.insert(url.clone(), tx);
                 }
-                Sink::S3 { bucket, prefix, region } => {
+                Sink::S3 {
+                    bucket,
+                    prefix,
+                    region,
+                } => {
                     let key = format!("s3://{}/{}", bucket, prefix);
                     if s3_channels.contains_key(&key) {
                         continue;
@@ -190,7 +217,10 @@ async fn main() -> anyhow::Result<()> {
                         uploader: Arc::new(DefaultS3Uploader::new(region).await),
                     };
                     info!("Spawning batch worker for S3: {}", key);
-                    worker_handles.lock().unwrap().push(tokio::spawn(worker.run()));
+                    worker_handles
+                        .lock()
+                        .unwrap()
+                        .push(tokio::spawn(worker.run()));
                     s3_channels.insert(key, tx);
                 }
                 _ => {}
@@ -219,15 +249,27 @@ async fn main() -> anyhow::Result<()> {
     }
     let wasm_transformers = Arc::new(transformers);
 
-    let rate_limiter = Arc::new(logstream_proxy::rate_limiter::RateLimiter::new_with_optional_redis(
-        config.server.redis_url.as_deref(),
-        config.server.rate_limit_capacity,
-        config.server.rate_limit_rate,
-    ));
+    let rate_limiter = Arc::new(
+        logstream_proxy::rate_limiter::RateLimiter::new_with_optional_redis(
+            config.server.redis_url.as_deref(),
+            config.server.rate_limit_capacity,
+            config.server.rate_limit_rate,
+        ),
+    );
 
-    info!("Starting LogStream Proxy on {}:{}", config.server.host, config.server.port);
+    info!(
+        "Starting LogStream Proxy on {}:{}",
+        config.server.host, config.server.port
+    );
 
-    let app = app_router(shared_config.clone(), metrics, shared_webhook_channels.clone(), shared_s3_channels.clone(), rate_limiter, wasm_transformers);
+    let app = app_router(
+        shared_config.clone(),
+        metrics,
+        shared_webhook_channels.clone(),
+        shared_s3_channels.clone(),
+        rate_limiter,
+        wasm_transformers,
+    );
     let host: std::net::IpAddr = config.server.host.parse().unwrap_or_else(|_| {
         error!("Invalid host IP: {}", config.server.host);
         std::process::exit(1);
@@ -237,7 +279,9 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
 
     info!("Listening on {}", addr);
-    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
 
     info!("HTTP server shut down. Draining queues...");
     shared_webhook_channels.write().unwrap().clear();
@@ -274,7 +318,12 @@ mod tests {
 
     #[async_trait]
     impl DlqReplayClient for MockReplayClient {
-        async fn send(&self, _ingest_url: &str, _auth_token: &Option<String>, payload: serde_json::Value) -> bool {
+        async fn send(
+            &self,
+            _ingest_url: &str,
+            _auth_token: &Option<String>,
+            payload: serde_json::Value,
+        ) -> bool {
             if self.fail {
                 return false;
             }
@@ -285,24 +334,27 @@ mod tests {
 
     #[tokio::test]
     async fn replay_file_replays_each_json_line() {
-        use tempfile::NamedTempFile;
         use std::io::Write;
+        use tempfile::NamedTempFile;
 
         let mut file = NamedTempFile::new().unwrap();
-        writeln!(file, "{{\"app\":\"api\",\"level\":\"info\",\"message\":\"one\"}}").unwrap();
-        writeln!(file, "{{\"app\":\"api\",\"level\":\"warn\",\"message\":\"two\"}}").unwrap();
+        writeln!(
+            file,
+            "{{\"app\":\"api\",\"level\":\"info\",\"message\":\"one\"}}"
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{{\"app\":\"api\",\"level\":\"warn\",\"message\":\"two\"}}"
+        )
+        .unwrap();
         let path = file.path().to_string_lossy().to_string();
 
         let client = MockReplayClient {
             payloads: Arc::new(Mutex::new(Vec::new())),
             fail: false,
         };
-        let count = replay_dlq_file(
-            &path,
-            "http://127.0.0.1:8080/ingest",
-            &None,
-            &client,
-        ).await;
+        let count = replay_dlq_file(&path, "http://127.0.0.1:8080/ingest", &None, &client).await;
 
         assert_eq!(count, 2);
         assert_eq!(client.payloads.lock().unwrap().len(), 2);
@@ -310,13 +362,21 @@ mod tests {
 
     #[tokio::test]
     async fn replay_file_ignores_invalid_lines_and_counts_only_successful_sends() {
-        use tempfile::NamedTempFile;
         use std::io::Write;
+        use tempfile::NamedTempFile;
 
         let mut file = NamedTempFile::new().unwrap();
-        writeln!(file, "{{\"app\":\"api\",\"level\":\"info\",\"message\":\"one\"}}").unwrap();
+        writeln!(
+            file,
+            "{{\"app\":\"api\",\"level\":\"info\",\"message\":\"one\"}}"
+        )
+        .unwrap();
         writeln!(file, "not-json-line").unwrap();
-        writeln!(file, "{{\"app\":\"api\",\"level\":\"warn\",\"message\":\"two\"}}").unwrap();
+        writeln!(
+            file,
+            "{{\"app\":\"api\",\"level\":\"warn\",\"message\":\"two\"}}"
+        )
+        .unwrap();
         let path = file.path().to_string_lossy().to_string();
 
         let client = MockReplayClient {
@@ -328,7 +388,8 @@ mod tests {
             "http://127.0.0.1:8080/ingest",
             &Some("auth-token".into()),
             &client,
-        ).await;
+        )
+        .await;
 
         assert_eq!(count, 2);
         assert_eq!(client.payloads.lock().unwrap().len(), 2);
@@ -336,23 +397,22 @@ mod tests {
 
     #[tokio::test]
     async fn replay_file_returns_zero_when_send_fails() {
-        use tempfile::NamedTempFile;
         use std::io::Write;
+        use tempfile::NamedTempFile;
 
         let mut file = NamedTempFile::new().unwrap();
-        writeln!(file, "{{\"app\":\"api\",\"level\":\"error\",\"message\":\"one\"}}").unwrap();
+        writeln!(
+            file,
+            "{{\"app\":\"api\",\"level\":\"error\",\"message\":\"one\"}}"
+        )
+        .unwrap();
         let path = file.path().to_string_lossy().to_string();
 
         let client = MockReplayClient {
             payloads: Arc::new(Mutex::new(Vec::new())),
             fail: true,
         };
-        let count = replay_dlq_file(
-            &path,
-            "http://127.0.0.1:8080/ingest",
-            &None,
-            &client,
-        ).await;
+        let count = replay_dlq_file(&path, "http://127.0.0.1:8080/ingest", &None, &client).await;
 
         assert_eq!(count, 0);
         assert_eq!(client.payloads.lock().unwrap().len(), 0);

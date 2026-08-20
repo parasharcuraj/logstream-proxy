@@ -1,6 +1,6 @@
-use regex::Regex;
 use crate::api::LogPayload;
 use crate::config::MaskRule;
+use regex::Regex;
 use tracing::warn;
 
 /// Apply all mask rules to a payload, returning a new masked copy.
@@ -18,13 +18,19 @@ pub fn apply_masks(payload: &LogPayload, rules: &[MaskRule]) -> LogPayload {
 
         match rule.field.as_str() {
             "app" => {
-                masked.app = re.replace_all(&masked.app, rule.replacement.as_str()).into_owned();
+                masked.app = re
+                    .replace_all(&masked.app, rule.replacement.as_str())
+                    .into_owned();
             }
             "level" => {
-                masked.level = re.replace_all(&masked.level, rule.replacement.as_str()).into_owned();
+                masked.level = re
+                    .replace_all(&masked.level, rule.replacement.as_str())
+                    .into_owned();
             }
             "message" => {
-                masked.message = re.replace_all(&masked.message, rule.replacement.as_str()).into_owned();
+                masked.message = re
+                    .replace_all(&masked.message, rule.replacement.as_str())
+                    .into_owned();
             }
             field => {
                 if let Some(val) = masked.extra.get_mut(field) {
@@ -98,15 +104,18 @@ mod tests {
             replacement: "[REDACTED_TOKEN]".into(),
         }];
         let mut extra = HashMap::new();
-        extra.insert("token".into(), serde_json::Value::String("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9".into()));
+        extra.insert(
+            "token".into(),
+            serde_json::Value::String("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9".into()),
+        );
         let payload = LogPayload {
-            app: "svc".into(), level: "warn".into(), message: "auth".into(), extra,
+            app: "svc".into(),
+            level: "warn".into(),
+            message: "auth".into(),
+            extra,
         };
         let masked = apply_masks(&payload, &rules);
-        assert_eq!(
-            masked.extra["token"].as_str().unwrap(),
-            "[REDACTED_TOKEN]"
-        );
+        assert_eq!(masked.extra["token"].as_str().unwrap(), "[REDACTED_TOKEN]");
     }
 
     #[test]

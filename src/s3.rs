@@ -1,17 +1,17 @@
 use crate::api::LogPayload;
-use tokio::sync::mpsc;
-use tokio::time::{interval, Duration};
-use tracing::{error, info, warn};
-use tokio::fs::OpenOptions;
-use tokio::io::AsyncWriteExt;
-use std::sync::Arc;
-use std::io::Write;
-use flate2::write::GzEncoder;
-use flate2::Compression as FlateCompression;
-#[cfg(feature = "s3")]
-use aws_sdk_s3::Client;
 #[cfg(feature = "s3")]
 use aws_config::BehaviorVersion;
+#[cfg(feature = "s3")]
+use aws_sdk_s3::Client;
+use flate2::Compression as FlateCompression;
+use flate2::write::GzEncoder;
+use std::io::Write;
+use std::sync::Arc;
+use tokio::fs::OpenOptions;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+use tokio::time::{Duration, interval};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 #[async_trait::async_trait]
@@ -123,7 +123,7 @@ impl S3Worker {
             .filter_map(|p| serde_json::to_string(p).ok())
             .collect();
         let payload_str = serialized_lines.join("\n") + "\n";
-        
+
         let mut encoder = GzEncoder::new(Vec::new(), FlateCompression::default());
         if let Err(e) = encoder.write_all(payload_str.as_bytes()) {
             error!("Failed to compress S3 batch: {}", e);
@@ -138,14 +138,23 @@ impl S3Worker {
         };
 
         let key = format!("{}/{}.jsonl.gz", self.prefix, Uuid::new_v4());
-        
+
         let mut attempt = 0;
         let mut success = false;
 
         while attempt < 5 {
-            match self.uploader.upload(&self.bucket, &key, compressed.clone()).await {
+            match self
+                .uploader
+                .upload(&self.bucket, &key, compressed.clone())
+                .await
+            {
                 Ok(_) => {
-                    info!("Successfully uploaded batch of {} logs to s3://{}/{}", batch.len(), self.bucket, key);
+                    info!(
+                        "Successfully uploaded batch of {} logs to s3://{}/{}",
+                        batch.len(),
+                        self.bucket,
+                        key
+                    );
                     success = true;
                     break;
                 }
@@ -158,7 +167,10 @@ impl S3Worker {
         }
 
         if !success {
-            error!("Failed to upload to S3 after 5 attempts, writing to DLQ ({})", self.dlq_path);
+            error!(
+                "Failed to upload to S3 after 5 attempts, writing to DLQ ({})",
+                self.dlq_path
+            );
             if let Err(e) = self.write_to_dlq(batch).await {
                 error!("Failed to write S3 batch to DLQ: {}", e);
             }
@@ -197,7 +209,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl S3Uploader for MockUploader {
-        async fn upload(&self, bucket: &str, key: &str, body: Vec<u8>) -> Result<(), anyhow::Error> {
+        async fn upload(
+            &self,
+            bucket: &str,
+            key: &str,
+            body: Vec<u8>,
+        ) -> Result<(), anyhow::Error> {
             if self.fail {
                 return Err(anyhow::anyhow!("simulated S3 failure"));
             }

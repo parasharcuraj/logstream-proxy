@@ -1,15 +1,15 @@
 use crate::api::LogPayload;
 use crate::config::Compression;
 use anyhow::{Context, Result as AnyResult};
-use tokio::sync::mpsc;
-use tokio::time::{interval, Duration, Instant};
-use tracing::{error, info, warn};
+use flate2::Compression as FlateCompression;
+use flate2::write::GzEncoder;
+use std::io::Write;
+use std::sync::Arc;
 use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
-use std::sync::Arc;
-use std::io::Write;
-use flate2::write::GzEncoder;
-use flate2::Compression as FlateCompression;
+use tokio::sync::mpsc;
+use tokio::time::{Duration, Instant, interval};
+use tracing::{error, info, warn};
 
 #[async_trait::async_trait]
 pub trait WebhookSender: Send + Sync {
@@ -28,7 +28,9 @@ pub struct ReqwestSender {
 
 impl ReqwestSender {
     pub fn new() -> Self {
-        Self { client: reqwest::Client::new() }
+        Self {
+            client: reqwest::Client::new(),
+        }
     }
 }
 
@@ -41,8 +43,9 @@ impl WebhookSender for ReqwestSender {
         compression: Option<Compression>,
         batch: &[LogPayload],
     ) -> AnyResult<()> {
-        let serialized = serde_json::to_string(batch).context("failed to serialize webhook batch to JSON")?;
-        
+        let serialized =
+            serde_json::to_string(batch).context("failed to serialize webhook batch to JSON")?;
+
         let mut req = self.client.post(url);
         if let Some(t) = token {
             req = req.bearer_auth(t);
@@ -54,9 +57,12 @@ impl WebhookSender for ReqwestSender {
                 encoder
                     .write_all(serialized.as_bytes())
                     .context("failed to gzip-compress webhook batch")?;
-                encoder.finish().context("failed to finalize gzip compression")?
+                encoder
+                    .finish()
+                    .context("failed to finalize gzip compression")?
             }
-            Some(Compression::Zstd) => zstd::encode_all(serialized.as_bytes(), 0).context("failed to zstd-compress webhook batch")?,
+            Some(Compression::Zstd) => zstd::encode_all(serialized.as_bytes(), 0)
+                .context("failed to zstd-compress webhook batch")?,
             None => serialized.into_bytes(),
         };
 
@@ -77,7 +83,7 @@ impl WebhookSender for ReqwestSender {
                 req = req.header("Content-Type", "application/json").body(body);
             }
         }
-        
+
         let resp = req.send().await.context("failed to send webhook batch")?;
         resp.error_for_status().map(|_| ())
     }
@@ -136,23 +142,37 @@ impl WebhookWorker {
     async fn send_batch(&mut self, batch: &[LogPayload]) {
         if let Some(until) = self.circuit_open_until {
             if Instant::now() < until {
-                warn!("Circuit breaker open for {}, short-circuiting to DLQ", self.url);
+                warn!(
+                    "Circuit breaker open for {}, short-circuiting to DLQ",
+                    self.url
+                );
                 if let Err(e) = self.write_to_dlq(batch).await {
                     error!("Failed to write to DLQ: {}", e);
                 }
                 return;
             } else {
-                info!("Circuit breaker half-open for {}, attempting network request", self.url);
+                info!(
+                    "Circuit breaker half-open for {}, attempting network request",
+                    self.url
+                );
                 self.circuit_open_until = None;
             }
         }
 
         let mut attempt = 0;
-        
+
         loop {
-            match self.sender.send(&self.url, self.token.as_deref(), self.compression, batch).await {
+            match self
+                .sender
+                .send(&self.url, self.token.as_deref(), self.compression, batch)
+                .await
+            {
                 Ok(_) => {
-                    info!("Successfully sent batch of {} logs to {}", batch.len(), self.url);
+                    info!(
+                        "Successfully sent batch of {} logs to {}",
+                        batch.len(),
+                        self.url
+                    );
                     self.consecutive_failures = 0;
                     break;
                 }
@@ -163,19 +183,25 @@ impl WebhookWorker {
 
             attempt += 1;
             if attempt >= 5 {
-                error!("Webhook {} failed after 5 attempts, writing batch of {} to DLQ ({})", self.url, batch.len(), self.dlq_path);
+                error!(
+                    "Webhook {} failed after 5 attempts, writing batch of {} to DLQ ({})",
+                    self.url,
+                    batch.len(),
+                    self.dlq_path
+                );
                 if let Err(e) = self.write_to_dlq(batch).await {
                     error!("Failed to write to DLQ: {}", e);
                 }
-                
+
                 self.consecutive_failures += 1;
-                if self.consecutive_failures >= 3 { // Trip circuit breaker after 3 failed batches
+                if self.consecutive_failures >= 3 {
+                    // Trip circuit breaker after 3 failed batches
                     warn!("Tripping circuit breaker for {}, open for 30s", self.url);
                     self.circuit_open_until = Some(Instant::now() + Duration::from_secs(30));
                 }
                 break;
             }
-            
+
             let delay = Self::calculate_backoff(self.retry_delay, attempt - 1);
             error!("Retrying webhook {} in {:?}...", self.url, delay);
             tokio::time::sleep(delay).await;
@@ -213,10 +239,22 @@ mod tests {
     #[test]
     fn test_calculate_backoff() {
         let base = Duration::from_millis(100);
-        assert_eq!(WebhookWorker::calculate_backoff(base, 0), Duration::from_millis(100));
-        assert_eq!(WebhookWorker::calculate_backoff(base, 1), Duration::from_millis(200));
-        assert_eq!(WebhookWorker::calculate_backoff(base, 2), Duration::from_millis(400));
-        assert_eq!(WebhookWorker::calculate_backoff(base, 3), Duration::from_millis(800));
+        assert_eq!(
+            WebhookWorker::calculate_backoff(base, 0),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            WebhookWorker::calculate_backoff(base, 1),
+            Duration::from_millis(200)
+        );
+        assert_eq!(
+            WebhookWorker::calculate_backoff(base, 2),
+            Duration::from_millis(400)
+        );
+        assert_eq!(
+            WebhookWorker::calculate_backoff(base, 3),
+            Duration::from_millis(800)
+        );
     }
 
     struct MockFailingSender {
@@ -240,10 +278,10 @@ mod tests {
     #[tokio::test]
     async fn test_send_batch_retry_and_dlq() {
         let attempts = Arc::new(AtomicUsize::new(0));
-        
+
         let (_tx, rx) = mpsc::channel(10);
         let dlq_file = NamedTempFile::new().unwrap();
-        
+
         let mut worker = WebhookWorker {
             url: "http://dummy".to_string(),
             token: None,
@@ -253,7 +291,9 @@ mod tests {
             flush_interval: Duration::from_millis(100),
             dlq_path: dlq_file.path().to_str().unwrap().to_string(),
             retry_delay: Duration::from_millis(10), // Short delay for test
-            sender: Arc::new(MockFailingSender { attempts: attempts.clone() }),
+            sender: Arc::new(MockFailingSender {
+                attempts: attempts.clone(),
+            }),
             consecutive_failures: 0,
             circuit_open_until: None,
         };

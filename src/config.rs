@@ -111,9 +111,17 @@ pub enum Sink {
     #[serde(rename = "stdout")]
     Stdout,
     #[serde(rename = "http_webhook")]
-    HttpWebhook { url: String, bearer_token: Option<String>, compression: Option<Compression> },
+    HttpWebhook {
+        url: String,
+        bearer_token: Option<String>,
+        compression: Option<Compression>,
+    },
     #[serde(rename = "s3")]
-    S3 { bucket: String, prefix: String, region: String },
+    S3 {
+        bucket: String,
+        prefix: String,
+        region: String,
+    },
 }
 
 impl AppConfig {
@@ -157,7 +165,7 @@ mod tests {
         assert_eq!(config.server.port, 8080);
         assert_eq!(config.routes.len(), 2);
         assert_eq!(config.routes[0].name, "error_logs");
-        
+
         match &config.routes[0].filter {
             Filter::FieldEquals { field, value } => {
                 assert_eq!(field, "level");
