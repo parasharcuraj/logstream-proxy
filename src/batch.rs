@@ -85,7 +85,9 @@ impl WebhookSender for ReqwestSender {
         }
 
         let resp = req.send().await.context("failed to send webhook batch")?;
-        resp.error_for_status().map(|_| ())
+        resp.error_for_status()
+            .context("webhook request returned non-success status")?;
+        Ok(())
     }
 }
 

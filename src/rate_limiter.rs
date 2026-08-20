@@ -87,6 +87,7 @@ impl InMemoryRateLimiter {
 }
 
 #[cfg(feature = "redis")]
+#[derive(Debug)]
 pub struct RedisRateLimiter {
     client: redis::Client,
     capacity: f64,
@@ -94,18 +95,7 @@ pub struct RedisRateLimiter {
 }
 
 #[cfg(not(feature = "redis"))]
-#[derive(Debug)]
 pub struct RedisRateLimiter;
-
-#[cfg(feature = "redis")]
-impl std::fmt::Debug for RedisRateLimiter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RedisRateLimiter")
-            .field("capacity", &self.capacity)
-            .field("rate", &self.rate)
-            .finish()
-    }
-}
 
 #[cfg(not(feature = "redis"))]
 impl std::fmt::Debug for RedisRateLimiter {

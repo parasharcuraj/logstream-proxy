@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 use validator::Validate;
 
 #[derive(Debug, Deserialize, Serialize, Clone, Validate)]
@@ -79,7 +79,7 @@ async fn health_handler() -> &'static str {
 }
 
 impl Filter {
-    fn field_value(payload: &LogPayload, field: &str) -> Option<&str> {
+    fn field_value<'a>(payload: &'a LogPayload, field: &'a str) -> Option<&'a str> {
         match field {
             "app" => Some(&payload.app),
             "level" => Some(&payload.level),
