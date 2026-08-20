@@ -32,10 +32,13 @@ jobs:
     - name: Test
       run: cargo test --all-targets
 
+    - name: Test all features
+      run: cargo test --all-targets --all-features
+
     - name: Coverage
       run: |
         cargo install cargo-tarpaulin --quiet
-        cargo tarpaulin --fail-under 60 --out Lcov
+        cargo tarpaulin --fail-under 60 --all-features --out Lcov
 
     - name: Upload coverage report
       if: always()

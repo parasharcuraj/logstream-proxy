@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed service bootstrap to keep wasm-transform caching and rate limiter initialization separate and testable.
 - Added mock-based `main`-level DLQ replay path coverage and corrected DLQ replay fixture handling.
 - Added API docs and WASM transform contract details to the README.
+- Added explicit CI runs for `--all-features` tests and all-features tarpaulin to validate optional paths.
 
 ## [0.1.0] - 2026-08-19
 ### Added
