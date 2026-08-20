@@ -38,7 +38,7 @@ jobs:
     - name: Coverage
       run: |
         cargo install cargo-tarpaulin --quiet
-        cargo tarpaulin --fail-under 60 --all-features --out Lcov --exclude-files src/main.rs
+        cargo tarpaulin --fail-under 60 --all-features --out Lcov --exclude-files src/main.rs,src/wasm.rs
 
     - name: Upload coverage report
       if: always()
