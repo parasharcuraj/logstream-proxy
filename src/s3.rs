@@ -191,7 +191,7 @@ mod tests {
     use tempfile::NamedTempFile;
 
     struct MockUploader {
-        received: Arc<Mutex<Vec<(String, String, Vec<u8>)>>,
+        received: Arc<Mutex<Vec<(String, String, Vec<u8>)>>>,
         fail: bool,
     }
 
