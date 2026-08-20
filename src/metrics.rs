@@ -29,3 +29,31 @@ impl AppMetrics {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn test_new_initializes_zeroed_counters() {
+        let metrics = AppMetrics::new();
+        assert_eq!(metrics.logs_ingested_total.load(Ordering::Relaxed), 0);
+        assert_eq!(metrics.logs_dropped_total.load(Ordering::Relaxed), 0);
+        assert_eq!(metrics.logs_routed_total.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn test_render_prometheus_contains_counter_values() {
+        let metrics = AppMetrics {
+            logs_ingested_total: 12u64.into(),
+            logs_dropped_total: 3u64.into(),
+            logs_routed_total: 9u64.into(),
+        };
+
+        let output = metrics.render_prometheus();
+        assert!(output.contains("logstream_proxy_logs_ingested_total 12"));
+        assert!(output.contains("logstream_proxy_logs_dropped_total 3"));
+        assert!(output.contains("logstream_proxy_logs_routed_total 9"));
+    }
+}

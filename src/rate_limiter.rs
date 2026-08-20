@@ -182,3 +182,52 @@ impl RedisRateLimiter {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    #[test]
+    fn new_rate_limiter_defaults_to_in_memory() {
+        let limiter = RateLimiter::new(2.0, 5.0);
+
+        assert!(matches!(limiter, RateLimiter::InMemory(_)));
+    }
+
+    #[test]
+    fn new_with_optional_redis_without_url_falls_back_to_in_memory() {
+        let limiter = RateLimiter::new_with_optional_redis(None, 2.0, 5.0);
+
+        assert!(matches!(limiter, RateLimiter::InMemory(_)));
+    }
+
+    #[test]
+    fn new_with_invalid_optional_redis_falls_back_to_in_memory() {
+        let limiter = RateLimiter::new_with_optional_redis(Some(""), 2.0, 5.0);
+
+        assert!(matches!(limiter, RateLimiter::InMemory(_)));
+    }
+
+    #[tokio::test]
+    async fn in_memory_limiter_acquire_respects_capacity() {
+        let limiter = InMemoryRateLimiter::new(1.0, 1000.0);
+        let ip = "127.0.0.1".parse::<IpAddr>().unwrap();
+
+        assert!(limiter.acquire(ip));
+        assert!(!limiter.acquire(ip));
+
+        sleep(Duration::from_millis(20));
+        assert!(limiter.acquire(ip));
+    }
+
+    #[tokio::test]
+    async fn acquire_uses_in_memory_implementation_when_no_redis() {
+        let limiter = RateLimiter::new_with_optional_redis(None, 1.0, 5.0);
+        let ip = "10.0.0.1".parse::<IpAddr>().unwrap();
+
+        assert!(limiter.acquire(ip).await);
+        assert!(!limiter.acquire(ip).await);
+    }
+}

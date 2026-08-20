@@ -174,4 +174,31 @@ mod tests {
             _ => panic!("Expected FieldEquals filter"),
         }
     }
+
+    #[test]
+    fn test_load_config_applies_defaults() {
+        let toml_str = r#"
+            [server]
+            host = "127.0.0.1"
+            port = 8080
+            auth_token = "abc123"
+
+            [[routes]]
+            name = "all_logs"
+            [routes.filter]
+            type = "match_all"
+            [routes.sink]
+            type = "local_file"
+            path = "/tmp/all.log"
+        "#;
+
+        let config: AppConfig = toml::from_str(toml_str).expect("Failed to parse config");
+        assert_eq!(config.server.dlq_path, "dlq.jsonl");
+        assert_eq!(config.server.rate_limit_capacity, 100.0);
+        assert_eq!(config.server.rate_limit_rate, 10.0);
+        assert!(config.server.redis_url.is_none());
+        assert!(config.routes[0].sinks.len() == 1);
+        assert!(config.mask_rules.is_empty());
+        assert!(config.server.api_keys.is_none());
+    }
 }

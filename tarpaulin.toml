@@ -1,2 +1,0 @@
-[profile.release]
-exclude-files = ["src/main.rs"]
