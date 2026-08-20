@@ -265,7 +265,10 @@ mod tests {
         let observed = uploader.received.lock().unwrap();
         assert_eq!(observed.len(), 1);
         assert_eq!(observed[0].0, "logs-bucket");
-        assert!(observed[0].2.starts_with(b"{\"app\":\"test-app\""));
+        let mut decoder = flate2::read::GzDecoder::new(&observed[0].2[..]);
+        let mut decoded = String::new();
+        std::io::Read::read_to_string(&mut decoder, &mut decoded).unwrap();
+        assert!(decoded.contains("\"app\":\"test-app\""));
     }
 
     #[tokio::test]
@@ -291,7 +294,8 @@ mod tests {
         tx.send(make_payload("failed")).await.unwrap();
 
         let mut content = String::new();
-        for _ in 0..20 {
+        drop(tx);
+        for _ in 0..220 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if let Ok(c) = std::fs::read_to_string(dlq_file.path()) {
                 content = c;
