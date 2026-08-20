@@ -3,7 +3,6 @@ use logstream_proxy::{
     batch::{WebhookSender, WebhookWorker},
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio::time::Duration;

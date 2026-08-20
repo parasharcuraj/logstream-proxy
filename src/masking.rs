@@ -33,11 +33,11 @@ pub fn apply_masks(payload: &LogPayload, rules: &[MaskRule]) -> LogPayload {
                     .into_owned();
             }
             field => {
-                if let Some(val) = masked.extra.get_mut(field) {
-                    if let Some(s) = val.as_str() {
-                        let replaced = re.replace_all(s, rule.replacement.as_str()).into_owned();
-                        *val = serde_json::Value::String(replaced);
-                    }
+                if let Some(val) = masked.extra.get_mut(field)
+                    && let Some(s) = val.as_str()
+                {
+                    let replaced = re.replace_all(s, rule.replacement.as_str()).into_owned();
+                    *val = serde_json::Value::String(replaced);
                 }
             }
         }

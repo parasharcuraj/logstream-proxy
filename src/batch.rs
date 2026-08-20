@@ -34,6 +34,12 @@ impl ReqwestSender {
     }
 }
 
+impl Default for ReqwestSender {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[async_trait::async_trait]
 impl WebhookSender for ReqwestSender {
     async fn send(

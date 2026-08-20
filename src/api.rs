@@ -187,23 +187,20 @@ async fn ingest_handler(
         return (StatusCode::BAD_REQUEST, Json(err_body)).into_response();
     }
 
-    apply_masks(&mut payload, &current_config.mask_rules);
+    let payload = apply_masks(&payload, &current_config.mask_rules);
 
     let mut routed = false;
     for route in &current_config.routes {
         if route.filter.matches(&payload) {
             let mut final_payload = payload.clone();
 
-            if let Some(wasm_file) = &route.wasm_transform {
-                if let Some(transformer) = state.wasm_transformers.get(wasm_file) {
-                    if let Ok(v) = serde_json::to_value(&final_payload) {
-                        if let Ok(transformed) = transformer.transform(&v) {
-                            if let Ok(parsed) = serde_json::from_value::<LogPayload>(transformed) {
-                                final_payload = parsed;
-                            }
-                        }
-                    }
-                }
+            if let Some(wasm_file) = &route.wasm_transform
+                && let Some(transformer) = state.wasm_transformers.get(wasm_file)
+                && let Ok(v) = serde_json::to_value(&final_payload)
+                && let Ok(transformed) = transformer.transform(&v)
+                && let Ok(parsed) = serde_json::from_value::<LogPayload>(transformed)
+            {
+                final_payload = parsed;
             }
 
             for sink in &route.sinks {
@@ -262,10 +259,10 @@ async fn ingest_handler(
 }
 
 async fn write_local_file(path: &str, payload: &LogPayload) -> Result<()> {
-    if let Some(parent) = Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
+    if let Some(parent) = Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        tokio::fs::create_dir_all(parent).await?;
     }
 
     let mut file = OpenOptions::new()

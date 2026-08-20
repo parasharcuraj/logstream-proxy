@@ -114,14 +114,12 @@ async fn replay_dlq_file(
     let reader = BufReader::new(file);
     let mut count = 0usize;
 
-    for line in reader.lines() {
-        if let Ok(content) = line {
-            let Ok(payload) = serde_json::from_str::<serde_json::Value>(&content) else {
-                continue;
-            };
-            if client.send(ingest_url, auth_token, payload).await {
-                count += 1;
-            }
+    for content in reader.lines().map_while(Result::ok) {
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        if client.send(ingest_url, auth_token, payload).await {
+            count += 1;
         }
     }
 
@@ -234,15 +232,15 @@ async fn main() -> anyhow::Result<()> {
 
     let mut transformers = HashMap::new();
     for route in &config.routes {
-        if let Some(wasm_file) = &route.wasm_transform {
-            if !transformers.contains_key(wasm_file) {
-                match logstream_proxy::wasm::WasmTransformer::new(wasm_file) {
-                    Ok(t) => {
-                        transformers.insert(wasm_file.clone(), Arc::new(t));
-                    }
-                    Err(e) => {
-                        error!("Failed to load wasm transform {}: {}", wasm_file, e);
-                    }
+        if let Some(wasm_file) = &route.wasm_transform
+            && !transformers.contains_key(wasm_file)
+        {
+            match logstream_proxy::wasm::WasmTransformer::new(wasm_file) {
+                Ok(t) => {
+                    transformers.insert(wasm_file.clone(), Arc::new(t));
+                }
+                Err(e) => {
+                    error!("Failed to load wasm transform {}: {}", wasm_file, e);
                 }
             }
         }

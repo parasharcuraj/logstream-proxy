@@ -47,11 +47,14 @@ fn make_config(filter: Filter, sink: Sink) -> Arc<AppConfig> {
             dlq_path: "dlq.jsonl".into(),
             rate_limit_capacity: 100.0,
             rate_limit_rate: 10.0,
+            redis_url: None,
+            api_keys: None,
         },
         routes: vec![Route {
             name: "test-route".into(),
             filter,
             sinks: vec![sink],
+            wasm_transform: None,
         }],
         mask_rules: vec![],
     })
@@ -451,6 +454,8 @@ async fn no_routes_still_returns_accepted() {
             dlq_path: "dlq.jsonl".into(),
             rate_limit_capacity: 100.0,
             rate_limit_rate: 10.0,
+            redis_url: None,
+            api_keys: None,
         },
         routes: vec![],
         mask_rules: vec![],
@@ -554,10 +559,13 @@ async fn route_sends_to_multiple_sinks_simultaneously() {
             dlq_path,
             rate_limit_capacity: 100.0,
             rate_limit_rate: 10.0,
+            redis_url: None,
+            api_keys: None,
         },
         routes: vec![Route {
             name: "multi-sink".into(),
             filter: Filter::MatchAll,
+            wasm_transform: None,
             sinks: vec![
                 Sink::Stdout,
                 Sink::LocalFile {
@@ -596,8 +604,6 @@ async fn route_sends_to_multiple_sinks_simultaneously() {
 
 #[tokio::test]
 async fn test_live_config_reload() {
-    use logstream_proxy::api::LogPayload;
-
     let toml1 = r#"
         [server]
         host = "127.0.0.1"
@@ -613,7 +619,7 @@ async fn test_live_config_reload() {
         type = "stdout"
     "#;
 
-    let mut config: AppConfig = toml::from_str(toml1).unwrap();
+    let config: AppConfig = toml::from_str(toml1).unwrap();
     let shared_config = Arc::new(std::sync::RwLock::new(Arc::new(config)));
     let shared_channels = Arc::new(std::sync::RwLock::new(HashMap::new()));
     let metrics = Arc::new(AppMetrics::new());

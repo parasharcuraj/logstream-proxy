@@ -202,8 +202,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tempfile::NamedTempFile;
 
+    type MockUploadRecord = (String, String, Vec<u8>);
+    type MockUploadStore = Arc<Mutex<Vec<MockUploadRecord>>>;
+
     struct MockUploader {
-        received: Arc<Mutex<Vec<(String, String, Vec<u8>)>>>,
+        received: MockUploadStore,
         fail: bool,
     }
 
@@ -242,7 +245,7 @@ mod tests {
             received: Arc::new(Mutex::new(Vec::new())),
             fail: false,
         });
-        let mut worker = S3Worker {
+        let worker = S3Worker {
             bucket: "logs-bucket".to_string(),
             prefix: "events".to_string(),
             region: "us-east-1".to_string(),
