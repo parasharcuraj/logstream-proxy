@@ -1,12 +1,19 @@
 use anyhow::Result;
+#[cfg(feature = "wasm")]
 use wasmtime::*;
 use serde_json::Value;
 
+#[cfg(feature = "wasm")]
 pub struct WasmTransformer {
     engine: Engine,
     module: Module,
 }
 
+#[cfg(not(feature = "wasm"))]
+#[derive(Debug, Clone)]
+pub struct WasmTransformer;
+
+#[cfg(feature = "wasm")]
 impl WasmTransformer {
     pub fn new(path: &str) -> Result<Self> {
         let engine = Engine::default();
@@ -45,6 +52,21 @@ impl WasmTransformer {
         let transformed_payload: Value = serde_json::from_str(&output_str)?;
         
         Ok(transformed_payload)
+    }
+}
+
+#[cfg(not(feature = "wasm"))]
+impl WasmTransformer {
+    pub fn new(_path: &str) -> Result<Self> {
+        Err(anyhow::anyhow!(
+            "WASM support is disabled. Enable the `wasm` feature."
+        ))
+    }
+
+    pub fn transform(&self, _payload: &Value) -> Result<Value> {
+        Err(anyhow::anyhow!(
+            "WASM support is disabled. Enable the `wasm` feature."
+        ))
     }
 }
 

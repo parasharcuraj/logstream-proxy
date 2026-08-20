@@ -219,26 +219,11 @@ async fn main() -> anyhow::Result<()> {
     }
     let wasm_transformers = Arc::new(transformers);
 
-    let rate_limiter = Arc::new(if let Some(url) = &config.server.redis_url {
-        match logstream_proxy::rate_limiter::RedisRateLimiter::new(
-            url,
-            config.server.rate_limit_capacity,
-            config.server.rate_limit_rate,
-        ) {
-            Ok(redis_limiter) => logstream_proxy::rate_limiter::RateLimiter::Redis(redis_limiter),
-            Err(e) => {
-                error!("Failed to connect to Redis for rate limiting ({}): {}", url, e);
-                std::process::exit(1);
-            }
-        }
-    } else {
-        logstream_proxy::rate_limiter::RateLimiter::InMemory(
-            logstream_proxy::rate_limiter::InMemoryRateLimiter::new(
-                config.server.rate_limit_capacity,
-                config.server.rate_limit_rate,
-            ),
-        )
-    });
+    let rate_limiter = Arc::new(logstream_proxy::rate_limiter::RateLimiter::new_with_optional_redis(
+        config.server.redis_url.as_deref(),
+        config.server.rate_limit_capacity,
+        config.server.rate_limit_rate,
+    ));
 
     info!("Starting LogStream Proxy on {}:{}", config.server.host, config.server.port);
 

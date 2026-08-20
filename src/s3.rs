@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::io::Write;
 use flate2::write::GzEncoder;
 use flate2::Compression as FlateCompression;
+#[cfg(feature = "s3")]
 use aws_sdk_s3::Client;
+#[cfg(feature = "s3")]
 use aws_config::BehaviorVersion;
 use uuid::Uuid;
 
@@ -17,11 +19,17 @@ pub trait S3Uploader: Send + Sync {
     async fn upload(&self, bucket: &str, key: &str, body: Vec<u8>) -> Result<(), anyhow::Error>;
 }
 
+#[cfg(feature = "s3")]
 pub struct DefaultS3Uploader {
     client: Client,
 }
 
+#[cfg(not(feature = "s3"))]
+#[derive(Debug)]
+pub struct DefaultS3Uploader;
+
 impl DefaultS3Uploader {
+    #[cfg(feature = "s3")]
     pub async fn new(region: &str) -> Self {
         let config = aws_config::defaults(BehaviorVersion::v2024_03_28())
             .region(aws_config::Region::new(region.to_string()))
@@ -30,8 +38,14 @@ impl DefaultS3Uploader {
         let client = Client::new(&config);
         Self { client }
     }
+
+    #[cfg(not(feature = "s3"))]
+    pub async fn new(_region: &str) -> Self {
+        Self
+    }
 }
 
+#[cfg(feature = "s3")]
 #[async_trait::async_trait]
 impl S3Uploader for DefaultS3Uploader {
     async fn upload(&self, bucket: &str, key: &str, body: Vec<u8>) -> Result<(), anyhow::Error> {
@@ -44,6 +58,16 @@ impl S3Uploader for DefaultS3Uploader {
             .send()
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(not(feature = "s3"))]
+#[async_trait::async_trait]
+impl S3Uploader for DefaultS3Uploader {
+    async fn upload(&self, _bucket: &str, _key: &str, _body: Vec<u8>) -> Result<(), anyhow::Error> {
+        Err(anyhow::anyhow!(
+            "S3 support is disabled. Enable the `s3` feature."
+        ))
     }
 }
 

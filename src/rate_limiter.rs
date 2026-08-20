@@ -2,6 +2,10 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::Instant;
+use tracing::warn;
+
+#[cfg(feature = "redis")]
+use redis;
 
 #[derive(Debug)]
 pub enum RateLimiter {
@@ -11,6 +15,27 @@ pub enum RateLimiter {
 
 impl RateLimiter {
     pub fn new(capacity: f64, rate: f64) -> Self {
+        Self::InMemory(InMemoryRateLimiter::new(capacity, rate))
+    }
+
+    pub fn new_with_optional_redis(
+        redis_url: Option<&str>,
+        capacity: f64,
+        rate: f64,
+    ) -> Self {
+        if let Some(url) = redis_url {
+            match RedisRateLimiter::new(url, capacity, rate) {
+                Ok(redis_limiter) => return Self::Redis(redis_limiter),
+                Err(err) => {
+                    warn!(
+                        url = %url,
+                        error = %err,
+                        "Falling back to in-memory rate limiter because Redis is unavailable"
+                    );
+                }
+            }
+        }
+
         Self::InMemory(InMemoryRateLimiter::new(capacity, rate))
     }
 
@@ -71,16 +96,19 @@ pub struct RedisRateLimiter {
     rate: f64,
 }
 
+#[cfg(not(feature = "redis"))]
+#[derive(Debug)]
+pub struct RedisRateLimiter;
+
 impl std::fmt::Debug for RedisRateLimiter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RedisRateLimiter")
-         .field("capacity", &self.capacity)
-         .field("rate", &self.rate)
-         .finish()
+            .finish()
     }
 }
 
 impl RedisRateLimiter {
+    #[cfg(feature = "redis")]
     pub fn new(url: &str, capacity: f64, rate: f64) -> Result<Self, redis::RedisError> {
         let client = redis::Client::open(url)?;
         Ok(Self {
@@ -90,6 +118,12 @@ impl RedisRateLimiter {
         })
     }
 
+    #[cfg(not(feature = "redis"))]
+    pub fn new(_url: &str, _capacity: f64, _rate: f64) -> Result<Self, anyhow::Error> {
+        Err(anyhow::anyhow!("Redis support is disabled. Enable the `redis` feature."))
+    }
+
+    #[cfg(feature = "redis")]
     pub async fn acquire(&self, ip: IpAddr) -> bool {
         if let Ok(mut con) = self.client.get_multiplexed_async_connection().await {
             let script = redis::Script::new(r#"
@@ -136,6 +170,11 @@ impl RedisRateLimiter {
             return matches!(result, Ok(1));
         }
         // Fallback to allow if redis is down
+        true
+    }
+
+    #[cfg(not(feature = "redis"))]
+    pub async fn acquire(&self, _ip: IpAddr) -> bool {
         true
     }
 }

@@ -138,3 +138,16 @@ To run coverage locally:
 ```bash
 cargo tarpaulin --out Lcov --fail-under 60
 ```
+
+### Optional runtime features
+
+Core ingestion paths do not require external connector crates.
+
+- `--features redis` enables Redis-based rate limiting.
+- `--features s3` enables AWS S3 sink uploads.
+- `--features wasm` enables WASM transform loading and execution.
+
+Use full feature coverage with:
+```bash
+cargo test --all-features
+```
