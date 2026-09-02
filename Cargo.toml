@@ -25,7 +25,7 @@ aws-sdk-s3 = { version = "1.142.0", default-features = false, features = ["defau
 uuid = { version = "1.24.1", features = ["v4"] }
 rand = "0.10.2"
 redis = { version = "1.6.0", features = ["tokio-comp"], optional = true }
-wasmtime = { version = "47.0.3", optional = true }
+wasmtime = { version = "48.0.1", optional = true }
 
 [features]
 default = []
